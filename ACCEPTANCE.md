@@ -4,7 +4,7 @@
 
 ## 运行记录
 
-Windows，Node 24.11.1，PostgreSQL 18，Chrome。多管理员回归：`npm run build`、`npm test`（22/22，含父测试）、`npm run e2e` 均成功。首轮另通过 `npm run bench`、`npm run atelier -- demo-dry-run examples`、`node scripts/agent-example.mjs`、`npm audit`。命令和干净环境步骤见 [README](README.md)。每次回归需同步修改本表，不将测试数量等同于 AT 数量。
+Windows，Node 24.11.1，PostgreSQL 18，Chrome。多管理员与迁移回归：`npm run build`、`npm test`（23/23，含父测试）、`npm run e2e` 均成功。首轮另通过 `npm run bench`、`npm run atelier -- demo-dry-run examples`、`node scripts/agent-example.mjs`、`npm audit`。命令和干净环境步骤见 [README](README.md)。每次回归需同步修改本表，不将测试数量等同于 AT 数量。
 
 - K = [内核](tests/core.test.ts)，H = [HTTP + PostgreSQL](tests/api.test.ts)，B = [Playwright](tests/browser.ts)，I = [导入与恢复](tests/ops.test.ts)，P = [生产入口](tests/production.test.ts)，L = [容量与延迟](tests/bench.ts)。
 - 数据来自 [固定夹具](scripts/fixtures.ts) 和 [合成清单](examples/manifest.json)。H 通过 Hono Request 执行；两套连接池竞争真实 PostgreSQL 事务。B 启动独立回环服务器，每个匿名视口隔离配额。P 调用生产函数入口及改写参数，未访问 Vercel。
@@ -41,7 +41,7 @@ Windows，Node 24.11.1，PostgreSQL 18，Chrome。多管理员回归：`npm run 
 | AT25 | codec、容量、负载与条件缓存 | 本地通过 L/H：见下表；不外推到远端、跨区域或线上限流开启时的延迟。 |
 | AT26 | 备份、空库恢复、指纹及角色 | 通过 I：在另一空库迁移、恢复并清除进程缓存后重算所有结果和排名，核验管理员、隐藏与撤销，未恢复令牌。 |
 | AT27 | 机器错误、退避、版本提示与恢复入口 | 通过 H/B：过期游标 409、增量 410、429/Retry-After、故障补丁 503、修复后 304；网页限流后重试、浏览器离线、跨版本保留草稿并清空旧锚点、显式重定位后再次预检、只读数据库拒写均通过。 |
-| AT28 | 生产入口、无开发登录、独立构建 | 通过 P：扫描 dist、用空库调用函数、验证可信 origin、路由参数和本地登录 404。无原研究项目运行时依赖。 |
+| AT28 | 生产入口、无开发登录、独立构建 | 通过 P/I：扫描 dist、用空库调用函数、验证可信 origin、路由参数和本地登录 404。跨 SQL 会话复现旧版 `42P01`，修复后初始化返回 `state_rows=1, projects=25, admin_ready=true`，重复迁移保留基线与角色。无原研究项目运行时依赖。 |
 
 ## 11.4 / 12.3 测量
 

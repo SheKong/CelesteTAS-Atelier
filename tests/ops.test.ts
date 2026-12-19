@@ -18,6 +18,42 @@ test('AT07 offline manifest-only expansion', () => {
   files.set('part', 'Read, main')
   assert.throws(() => expand(files, 'part'), /DEPENDENCY_CYCLE/)
 })
+test('AT28 schema and catalogue can run in separate SQL sessions with the default search path', async (t) => {
+  const env = await local(55678)
+  t.after(() => env.stop())
+  await env.pg.createDatabase('migration')
+  const url = new URL(env.url)
+  url.pathname = '/migration'
+  const target = new DB(pool(url.href))
+  const sql = readFileSync(new URL('../migrations/001.sql', import.meta.url), 'utf8')
+  const split = sql.indexOf('-- Keep SQL-only initialization')
+  assert.ok(split > 0)
+  const first = await target.pool.connect()
+  try {
+    await first.query(sql.slice(0, split) + '\ncommit;')
+  } finally {
+    first.release(true)
+  }
+  try {
+    const results = await target.pool.query('begin;\n' + sql.slice(split))
+    assert.ok(Array.isArray(results))
+    assert.deepEqual(results.at(-1).rows, [{ state_rows: '1', projects: '25', admin_ready: true }])
+    const result = await target.pool.query("select to_regclass('public.state') as stray")
+    assert.equal(result.rows[0].stray, null)
+    await target.tx(true, seed)
+    const before = await target.tx(false, (d) => d.get('projects', '4A-main').current_id)
+    assert.ok(before)
+    await migrate(target)
+    target.cache = undefined
+    await target.tx(false, (d) => {
+      assert.equal(d.get('projects', '4A-main').current_id, before)
+      assert.equal(d.data.projects.size, 25)
+      assert.equal(d.get('accounts', 'Admin').role, 'admin')
+    })
+  } finally {
+    await target.pool.end()
+  }
+})
 test('AT24 AT26 private staging, repeat, partial receipt and empty DB restore', async (t) => {
   const env = await local(55674)
   const { db } = env
