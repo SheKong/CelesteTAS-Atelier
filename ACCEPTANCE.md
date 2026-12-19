@@ -4,11 +4,12 @@
 
 ## 运行记录
 
-Windows，Node 24.11.1，PostgreSQL 18，Chrome。多管理员与迁移回归：`npm run build`、`npm test`（23/23，含父测试）、`npm run e2e` 均成功。首轮另通过 `npm run bench`、`npm run atelier -- demo-dry-run examples`、`node scripts/agent-example.mjs`、`npm audit`。命令和干净环境步骤见 [README](README.md)。每次回归需同步修改本表，不将测试数量等同于 AT 数量。
+Windows，Node 24.11.1，PostgreSQL 18，Chrome。多登录方式、多管理员与迁移回归：`npm run build`、`npm test`（25/25，含父测试）、`npm run e2e` 均成功。首轮另通过 `npm run bench`、`npm run atelier -- demo-dry-run examples`、`node scripts/agent-example.mjs`、`npm audit`。命令和干净环境步骤见 [README](README.md)。每次回归需同步修改本表，不将测试数量等同于 AT 数量。
 
 - K = [内核](tests/core.test.ts)，H = [HTTP + PostgreSQL](tests/api.test.ts)，B = [Playwright](tests/browser.ts)，I = [导入与恢复](tests/ops.test.ts)，P = [生产入口](tests/production.test.ts)，L = [容量与延迟](tests/bench.ts)。
 - 数据来自 [固定夹具](scripts/fixtures.ts) 和 [合成清单](examples/manifest.json)。H 通过 Hono Request 执行；两套连接池竞争真实 PostgreSQL 事务。B 启动独立回环服务器，每个匿名视口隔离配额。P 调用生产函数入口及改写参数，未访问 Vercel。
 - SRS §2 / AT16 / AT28：模拟 Discord 回调，使用本地 PostgreSQL 验证注册无特权、首次授权并发互斥、重复迁移保留角色、禁止自授、过期修订拒绝、撤权即时生效和私有审计。B 使用网页增加和撤销管理员，核对在任人数。P 验证独立密码配置；[隐私检查](tests/privacy.test.ts) 检查 Git 跟踪文件的常见私密路径、密钥文件和数据库连接串，不检查历史提交元数据。
+- SRS §2 / AT16 / AT27：P 验证中文登录名并发注册、修改密码、恢复码一次性使用、会话与代理令牌失效、限流、Discord 账号添加密码后 ID 与权限不变。模拟令牌交换和用户资料请求，断言 OAuth 失败阶段与诊断信息脱敏。B 覆盖窄屏注册、找回密码、重新登录和中英文错误页。真实 Discord 授权仍需由账户持有人验证。
 
 ## 14.1 用户旅程
 

@@ -315,6 +315,7 @@ export function read(
       .map(({ action, target, seq, opportunity, time }) => ({ action, target, seq, opportunity, time }))
     return {
       user: publicUser(a.user),
+      password_enabled: a.agent ? undefined : !!a.user.credentials,
       agent: a.agent,
       submissions,
       reviews,

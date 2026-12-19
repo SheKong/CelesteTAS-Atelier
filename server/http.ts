@@ -7,6 +7,8 @@ import { admin, write, type Actor } from './domain.js'
 import { join, meta, openapi } from './docs.js'
 import { FileResult, read } from './read.js'
 import { DB, stats, type Store } from './store.js'
+import { DiscordFailure, discordOAuth } from './discord.js'
+import { passwordAuth } from './password.js'
 
 function authenticate(db: Store, ctx: Context): Actor | undefined {
   const header = ctx.req.header('Authorization')
@@ -23,15 +25,14 @@ function authenticate(db: Store, ctx: Context): Actor | undefined {
   check(!agent?.revoked && (!agent || agent.owner === token.owner), 'TOKEN_REVOKED', 401)
   return { user: db.get('accounts', token.owner), token, agent }
 }
-export async function session(db: DB, ctx: Context, userId: string) {
+function issueSession(db: Store, ctx: Context, userId: string, method: 'demo' | 'discord' | 'password') {
   const secret = randomBytes(32).toString('base64url')
-  await db.tx(true, (d) =>
-    d.put('tokens', {
-      id: hash(secret),
-      owner: userId,
-      expires: new Date(Date.now() + 7 * 86400000).toISOString(),
-    }),
-  )
+  db.put('tokens', {
+    id: hash(secret),
+    owner: userId,
+    method,
+    expires: new Date(Date.now() + 7 * 86400000).toISOString(),
+  })
   setCookie(ctx, 'atelier', secret, {
     httpOnly: true,
     secure: ctx.req.url.startsWith('https:') || !!process.env.VERCEL,
@@ -39,6 +40,11 @@ export async function session(db: DB, ctx: Context, userId: string) {
     path: '/',
     maxAge: 604800,
   })
+}
+function source(c: Context) {
+  return process.env.VERCEL
+    ? c.req.header('x-vercel-forwarded-for') || c.req.header('x-forwarded-for') || 'anon'
+    : 'localhost'
 }
 async function requestBody(ctx: Context, max: number) {
   const reader = ctx.req.raw.body?.getReader(),
@@ -87,20 +93,34 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
               fields: e.issues.map((i) => ({ path: i.path, message: i.message })).slice(0, 5),
             })
           : new Problem('TEMPORARILY_UNAVAILABLE', 503)
-    if (demo && err.code === 'TEMPORARILY_UNAVAILABLE') console.error(e)
+    const auth = ctx.req.path.startsWith('/api/auth/')
+    if (!auth && demo && err.code === 'TEMPORARILY_UNAVAILABLE') console.error(e)
     const request_id = ctx.res.headers.get('X-Request-ID') || uid('req')
     if (err.status === 429) ctx.header('Retry-After', String(err.details.retry_after))
     if ([403, 409, 503].includes(err.status))
       await db.pool
         .query('insert into atelier.errors(request_id,code) values ($1,$2)', [request_id, err.code])
         .catch(() => {})
+    if (auth && ctx.req.method === 'GET') {
+      const stage = err instanceof DiscordFailure ? err.stage : 'session'
+      const reason = err instanceof DiscordFailure ? err.reason : 'unavailable'
+      const status = err instanceof DiscordFailure ? err.upstreamStatus : undefined
+      if (!demo && err.status >= 500)
+        console.warn('Atelier OAuth', { request_id, stage, reason, upstream_status: status })
+      if (ctx.req.header('accept')?.includes('text/html')) {
+        const params = new URLSearchParams({ stage, reason, request_id })
+        if (status) params.set('status', String(status))
+        ctx.header('Referrer-Policy', 'no-referrer')
+        return ctx.redirect(`${origin}/login-error?${params}`, 303)
+      }
+    }
     return ctx.json(
       {
         error: {
           code: err.code,
           message: err.message,
           details: err.details,
-          retryable: err.status === 429 || err.status >= 500,
+          retryable: err instanceof DiscordFailure ? err.retryable : err.status === 429 || err.status >= 500,
         },
         request_id,
       },
@@ -118,9 +138,21 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
       check(c.req.header('origin') === origin)
       const { id } = await requestBody(c, 1024)
       check(devUsers.includes(id), 'NOT_FOUND', 404)
-      await session(db, c, id)
+      await db.tx(true, (d) => issueSession(d, c, id, 'demo'))
       return c.json({ ok: true })
     })
+  app.post('/api/auth/password', async (c) => {
+    check(c.req.header('origin') === origin && !c.req.header('authorization'), 'SCOPE_DENIED', 403)
+    const body = await requestBody(c, 4096)
+    const response = await passwordAuth(
+      db,
+      body,
+      source(c),
+      (d) => authenticate(d, c),
+      (d, user) => issueSession(d, c, user.id, 'password'),
+    )
+    return c.json(response)
+  })
   app.post('/api/auth/logout', async (c) => {
     check(c.req.header('origin') === origin)
     await db.tx(true, (d) => {
@@ -130,12 +162,10 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
     deleteCookie(c, 'atelier', { path: '/' })
     return c.json({ ok: true })
   })
-  const oauth = origin + '/api/auth/callback',
-    client_id = process.env.DISCORD_CLIENT_ID || '',
-    client_secret = process.env.DISCORD_CLIENT_SECRET || ''
+  const oauth = discordOAuth(origin, demo)
   app.get('/api/auth/login', (c) => {
-    check(client_id && client_secret && !demo, 'AUTH_UNAVAILABLE', 503)
     const state = uid('oauth')
+    const destination = oauth.authorize(state)
     setCookie(c, 'oauth_state', state, {
       httpOnly: true,
       sameSite: 'Lax',
@@ -143,55 +173,28 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
       maxAge: 600,
       path: '/',
     })
-    return c.redirect(
-      'https://discord.com/oauth2/authorize?' +
-        new URLSearchParams({
-          client_id,
-          state,
-          response_type: 'code',
-          scope: 'identify',
-          redirect_uri: oauth,
-        }),
-    )
+    return c.redirect(destination)
   })
   app.get('/api/auth/callback', async (c) => {
-    const { state, code } = c.req.query()
-    check(
-      !demo && client_id && client_secret && code && state && getCookie(c, 'oauth_state') === state,
-      'AUTH_REQUIRED',
-      401,
-    )
+    const { state, code, error } = c.req.query()
+    if (!state || getCookie(c, 'oauth_state') !== state)
+      throw new DiscordFailure('authorization', 'state_mismatch')
     deleteCookie(c, 'oauth_state', { path: '/' })
-    const t = await fetch('https://discord.com/api/oauth2/token', {
-      method: 'POST',
-      body: new URLSearchParams({
-        client_id,
-        client_secret,
-        code,
-        grant_type: 'authorization_code',
-        redirect_uri: oauth,
-      }),
-    })
-    check(t.ok, 'AUTH_UNAVAILABLE', 503)
-    const profile = await fetch('https://discord.com/api/users/@me', {
-      headers: { Authorization: `Bearer ${(await t.json()).access_token}` },
-    })
-    check(profile.ok, 'AUTH_UNAVAILABLE', 503)
-    const { id } = await profile.json()
-    check(/^\d+$/.test(id))
+    if (error === 'access_denied') throw new DiscordFailure('authorization', 'cancelled')
+    if (error || !code) throw new DiscordFailure('authorization', 'missing_code')
+    const id = await oauth.identify(code)
     const provider = hash('discord:' + id)
-    const user = await db.tx(
-      true,
-      (d) =>
+    await db.tx(true, (d) => {
+      const user =
         d.rows('accounts').find((x) => x.provider === provider) ??
         d.put('accounts', {
           name: uid('tas'),
           provider,
           role: 'contributor',
           admitted: false,
-        }),
-    )
-    await session(db, c, user.id)
+        })
+      issueSession(d, c, user.id, 'discord')
+    })
     return c.redirect(origin + '/me')
   })
   app.all('/api/v1/*', async (c) => {
@@ -200,9 +203,7 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
       q = new URL(req.url).searchParams,
       method = req.method
     const request_id = c.res.headers.get('X-Request-ID')!
-    const ip = process.env.VERCEL
-      ? req.header('x-vercel-forwarded-for') || req.header('x-forwarded-for') || 'anon'
-      : 'localhost'
+    const ip = source(c)
     const preview = ['admin/preview', 'candidates/preview'].includes(path),
       isGet = method === 'GET'
     const data = isGet ? null : await requestBody(c, path.startsWith('admin/') ? 3200000 : 131072)

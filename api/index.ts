@@ -7,7 +7,9 @@ export default {
     const origin = (
       process.env.PUBLIC_ORIGIN ||
       `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL}`
-    ).replace(/\/$/, '')
+    )
+      .trim()
+      .replace(/\/$/, '')
     if (!process.env.DATABASE_URL)
       return Response.json({ error: { code: 'DATABASE_NOT_CONFIGURED' } }, { status: 503 })
     app ??= makeApp(new DB(pool(process.env.DATABASE_URL)), origin)

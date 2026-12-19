@@ -12,6 +12,7 @@ export function meta(origin: string, demo: boolean) {
     tags: s.tags,
     advantages: s.advantages,
     capabilities: [
+      'password_auth',
       'read',
       'preview',
       'submit',

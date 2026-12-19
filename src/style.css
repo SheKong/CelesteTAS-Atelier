@@ -726,6 +726,35 @@ dialog::backdrop {
 dialog .heading {
   margin-bottom: 16px;
 }
+.auth-dialog {
+  width: min(390px, 94%);
+  max-height: 92dvh;
+  color: inherit;
+}
+.auth-dialog h3 {
+  margin: 18px 0 10px;
+}
+.auth-form {
+  max-width: 390px;
+  margin-top: 10px;
+}
+.auth-form .stack > button {
+  align-self: stretch;
+}
+.auth-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--line);
+}
+.auth-modes button {
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+.auth-modes [aria-pressed='true'] {
+  border-bottom-color: var(--teal);
+  color: var(--teal);
+}
 .manual {
   position: fixed;
   inset: 25% 10% auto;

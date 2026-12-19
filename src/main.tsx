@@ -44,6 +44,7 @@ import {
 } from './shared.js'
 import { Detail, Submit } from './work.js'
 import { Accounts, Baselines, Govern, Guide } from './pages.js'
+import { PasswordForm } from './auth.js'
 import './style.css'
 
 function Handoff() {
@@ -410,6 +411,75 @@ function Home() {
     </>
   )
 }
+function LoginError() {
+  const { signIn } = useApp()
+  const reason = query.get('reason') || ''
+  const stage = query.get('stage') || ''
+  const status = query.get('status') || ''
+  const requestId = query.get('request_id') || ''
+  const guidance: Record<string, string> = {
+    not_configured: t(
+      '本站尚未配置 Discord 登录，请联系管理员。',
+      'Discord sign-in is not configured. Contact an administrator.',
+    ),
+    invalid_client: t(
+      'Discord 应用凭据无效，请管理员核对同一应用的 Client ID 和 Client Secret。',
+      'Check that the Client ID and Client Secret belong to the same Discord application.',
+    ),
+    invalid_grant: t(
+      '授权码无效或已过期。请重新登录，若仍失败请管理员核对回调地址。',
+      'The authorization code is invalid or expired. Sign in again, then check the redirect URI if this persists.',
+    ),
+    invalid_request: t(
+      'Discord 拒绝了授权请求，请管理员核对回调地址和应用设置。',
+      'Discord rejected the authorization request. Check the redirect URI and application settings.',
+    ),
+    state_mismatch: t(
+      '登录会话已失效。请在同一浏览器中重新登录。',
+      'The sign-in session expired. Start again in this browser.',
+    ),
+    cancelled: t('已取消 Discord 授权。', 'Discord authorization was cancelled.'),
+    missing_code: t('未收到 Discord 授权码。', 'No authorization code was received.'),
+    rate_limited: t('Discord 请求过多，请稍后重试。', 'Discord rate limit reached. Try again later.'),
+    rejected:
+      stage === 'profile'
+        ? t('Discord 未允许读取基本账户资料。', 'Discord denied access to the account profile.')
+        : t('Discord 拒绝了令牌请求。', 'Discord rejected the token request.'),
+    upstream: t('Discord 服务暂不可用。', 'Discord is temporarily unavailable.'),
+    network: t('暂时无法连接 Discord。', 'Could not reach Discord.'),
+    bad_response: t('Discord 返回的资料不完整。', 'Discord returned an incomplete response.'),
+    unavailable: t('暂时无法建立站内会话。', 'Could not establish a site session.'),
+  }
+  const known = Object.hasOwn(guidance, reason)
+  const diagnostic = [
+    ['configuration', 'authorization', 'token', 'profile', 'session'].includes(stage) ? stage : '',
+    known ? reason : '',
+    /^[1-5]\d{2}$/.test(status) ? `HTTP ${status}` : '',
+    /^req_[a-zA-Z0-9_-]{12}$/.test(requestId) ? requestId : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return (
+    <section className="narrow stack">
+      <h1>{t('Discord 登录未完成', 'Discord sign-in incomplete')}</h1>
+      <p role="alert">{known ? guidance[reason] : t('请重新登录。', 'Please sign in again.')}</p>
+      {diagnostic && (
+        <div className="inline">
+          <code>{diagnostic}</code>
+          <CopyButton value={diagnostic} caption={t('复制诊断信息', 'Copy diagnostics')} />
+        </div>
+      )}
+      <div className="inline">
+        <a className="btn accent" href="/api/auth/login">
+          <UserRound />
+          {t('重新登录', 'Sign in again')}
+        </a>
+        <button onClick={signIn}>{t('站内登录 / 注册', 'Sign in / register')}</button>
+        <a href="/">{t('返回候选仓库', 'Back to candidates')}</a>
+      </div>
+    </section>
+  )
+}
 function App() {
   const [version, set] = useState(0),
     [user, setUser] = useState<any>(),
@@ -420,9 +490,13 @@ function App() {
     [notice, notify] = useState('')
   const modal = useRef<HTMLDialogElement>(null)
   const refresh = () => set((v) => v + 1)
-  const signIn = () =>
-    import.meta.env.DEV && meta?.demo ? modal.current?.showModal() : location.assign('/api/auth/login')
+  const [authOpen, setAuthOpen] = useState(false)
+  const signIn = () => {
+    setAuthOpen(true)
+    modal.current?.showModal()
+  }
   useEffect(() => {
+    if (path === '/login-error') return
     Promise.all([
       api('meta'),
       api('projects?limit=100'),
@@ -536,9 +610,13 @@ function App() {
         </div>
       </header>
       <main className="wrap">
-        <State data={meta} error={error}>
-          {meta && screen}
-        </State>
+        {path === '/login-error' ? (
+          <LoginError />
+        ) : (
+          <State data={meta} error={error}>
+            {meta && screen}
+          </State>
+        )}
       </main>
       <footer className="wrap">
         <a href="/rules">{t('使用规则与来源', 'Rules & attribution')}</a>
@@ -546,29 +624,41 @@ function App() {
         <a href="/join.txt">join.txt</a>
         <span>CelesteTAS Atelier · v1</span>
       </footer>
-      {import.meta.env.DEV && (
-        <dialog ref={modal}>
-          <div className="heading">
-            <h2>{t('示例身份', 'Demo profiles')}</h2>
-            <button className="icon" title="Close" onClick={() => modal.current?.close()}>
-              <X />
-            </button>
-          </div>
-          <div className="inline">
-            {meta?.dev_users?.map((id: string) => (
-              <button
-                key={id}
-                onClick={async () => {
-                  await api('/api/auth/local', { id })
-                  location.reload()
-                }}
-              >
-                {id}
-              </button>
-            ))}
-          </div>
-        </dialog>
-      )}
+      <dialog
+        className="auth-dialog"
+        ref={modal}
+        onClose={() => {
+          setAuthOpen(false)
+          refresh()
+        }}
+        aria-labelledby="auth-title"
+      >
+        <div className="heading">
+          <h2 id="auth-title">CelesteTAS Atelier</h2>
+          <button className="icon" title="Close" onClick={() => modal.current?.close()}>
+            <X />
+          </button>
+        </div>
+        {authOpen && <PasswordForm />}
+        {import.meta.env.DEV && meta?.demo && (
+          <>
+            <h3>{t('示例身份', 'Demo profiles')}</h3>
+            <div className="inline">
+              {meta?.dev_users?.map((id: string) => (
+                <button
+                  key={id}
+                  onClick={async () => {
+                    await api('/api/auth/local', { id })
+                    location.reload()
+                  }}
+                >
+                  {id}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </dialog>
       {notice && (
         <aside role="alert">
           {notice} <button onClick={() => location.reload()}>{t('刷新', 'Refresh')}</button>

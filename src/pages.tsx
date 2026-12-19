@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PasswordForm } from './auth.js'
 import { ArrowRight, ChevronRight, KeyRound, Plus, ShieldCheck } from 'lucide-react'
 import {
   t,
@@ -189,7 +190,7 @@ export function Baselines() {
   )
 }
 export function Accounts() {
-  const { user, refresh, notify } = useApp()
+  const { user, refresh, notify, meta } = useApp()
   const [secret, set] = useState('')
   if (!user) return <Login />
   const agents = path === '/settings/agents'
@@ -210,6 +211,16 @@ export function Accounts() {
         </code>
         <CopyButton value={user.user.id} />
       </div>
+      {!agents && !user.user.suspended && !user.agent && (user.password_enabled || !meta.demo) && (
+        <details>
+          <summary>
+            {user.password_enabled
+              ? t('修改密码', 'Change password')
+              : t('添加站内登录', 'Add password sign-in')}
+          </summary>
+          <PasswordForm initial={user.password_enabled ? 'change' : 'link'} />
+        </details>
+      )}
       {!agents && (
         <details>
           <summary>{t('公开资料与通知', 'Profile and notifications')}</summary>

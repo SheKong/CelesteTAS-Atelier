@@ -37,19 +37,40 @@ test('AT28 production function: clean catalogue, trusted origin, rewrites, demo 
 
   await t.test('First and subsequent sign-ins require explicit, audited database role grants', async (t) => {
     const { db } = env
-    process.env.DISCORD_CLIENT_ID = 'test-client'
-    process.env.DISCORD_CLIENT_SECRET = 'test-only'
+    process.env.DISCORD_CLIENT_ID = ' 1234567890123456789\n'
+    process.env.DISCORD_CLIENT_SECRET = ' test-only\n'
     const site = makeApp(db, 'https://atelier.example')
     let subject = '10001'
-    t.mock.method(globalThis, 'fetch', async (url: string) => {
-      if (url === 'https://discord.com/api/oauth2/token') return Response.json({ access_token: 'fixture' })
-      assert.equal(url, 'https://discord.com/api/users/@me')
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const headers = new Headers(init.headers)
+      assert.match(headers.get('User-Agent') || '', /^DiscordBot \(https:\/\/atelier.example, /)
+      assert.equal(init.redirect, 'error')
+      if (url === 'https://discord.com/api/v10/oauth2/token') {
+        assert.equal(init.method, 'POST')
+        assert.equal(headers.get('Content-Type'), 'application/x-www-form-urlencoded')
+        assert.equal(
+          headers.get('Authorization'),
+          'Basic ' + Buffer.from('1234567890123456789:test-only').toString('base64'),
+        )
+        assert.deepEqual(Object.fromEntries(new URLSearchParams(String(init.body))), {
+          code: 'demo',
+          grant_type: 'authorization_code',
+          redirect_uri: 'https://atelier.example/api/auth/callback',
+        })
+        return Response.json({ access_token: 'fixture' })
+      }
+      assert.equal(url, 'https://discord.com/api/v10/users/@me')
+      assert.equal(headers.get('Authorization'), 'Bearer fixture')
       return Response.json({ id: subject })
     })
     async function login(id: string) {
       subject = id
       const redirect = await site.request('https://atelier.example/api/auth/login')
-      const state = new URL(redirect.headers.get('location')!).searchParams.get('state')
+      const params = new URL(redirect.headers.get('location')!).searchParams
+      const state = params.get('state')
+      assert.equal(params.get('client_id'), '1234567890123456789')
+      assert.equal(params.get('redirect_uri'), 'https://atelier.example/api/auth/callback')
+      assert.equal(params.get('scope'), 'identify')
       const auth = await site.request(`https://atelier.example/api/auth/callback?code=demo&state=${state}`, {
         headers: { cookie: redirect.headers.get('set-cookie')!.split(';')[0] },
       })
@@ -112,7 +133,162 @@ test('AT28 production function: clean catalogue, trusted origin, rewrites, demo 
     )
     assert.equal(events[1].previous_role, 'contributor')
     assert.ok(events.every((e) => !e.public))
+    const credentials = { username: '一起协作', password: 'local-password-fixture' }
+    async function password(mode: string, session?: string) {
+      return site.request('/api/auth/password', {
+        method: 'POST',
+        headers: {
+          origin: 'https://atelier.example',
+          'Content-Type': 'application/json',
+          cookie: session || '',
+        },
+        body: JSON.stringify({ mode, ...credentials }),
+      })
+    }
+    const linked = await password('link', member)
+    assert.equal(linked.status, 200)
+    assert.equal((await site.request('/api/v1/me', { headers: { cookie: member } })).status, 401)
+    const loggedIn = await password('login')
+    const viaPassword = await me(loggedIn.headers.get('set-cookie')!.split(';')[0])
+    assert.equal(viaPassword.id, other.id)
+    assert.equal(viaPassword.role, 'admin')
+    assert.equal((await me(await login(winner ? '10001' : '10002'))).id, viaPassword.id)
+    assert.equal(await db.tx(false, (d) => d.data.accounts.size), 2)
   })
+  await t.test(
+    'OAuth failures distinguish provider stages and never echo callback or provider data',
+    async (t) => {
+      const site = makeApp(env.db, 'https://atelier.example')
+      const logs: unknown[] = []
+      t.mock.method(console, 'warn', (...args: unknown[]) => logs.push(args))
+      let scenario = ''
+      const fetchMock = t.mock.method(globalThis, 'fetch', async (url: string) => {
+        if (scenario === 'network') throw Error('private-provider-data')
+        if (scenario === 'profile' && url.endsWith('/token'))
+          return Response.json({ access_token: 'private-bearer' })
+        if (scenario === 'bad_response') return new Response('non-JSON')
+        const status = scenario === 'profile' ? 403 : scenario === 'rate_limited' ? 429 : 400
+        return Response.json({ error: scenario, error_description: 'private-provider-data' }, { status })
+      })
+      const start = await site.request('/api/auth/login')
+      const state = new URL(start.headers.get('location')!).searchParams.get('state')!
+      const cookie = start.headers.get('set-cookie')!.split(';')[0]
+      const callback = (params: string, accept = 'application/json') =>
+        site.request('/api/auth/callback?' + params, { headers: { cookie, accept } })
+      assert.equal((await callback('code=private-code&state=wrong')).status, 401)
+      assert.equal((await callback('error=access_denied&state=' + state)).status, 401)
+      assert.equal(fetchMock.mock.callCount(), 0)
+      const params = 'code=private-code&state=' + state
+      for (const [failure, stage, reason, status, retryable] of [
+        ['invalid_client', 'token', 'invalid_client', 400, false],
+        ['invalid_grant', 'token', 'invalid_grant', 400, false],
+        ['private-provider-data', 'token', 'rejected', 400, false],
+        ['rate_limited', 'token', 'rate_limited', 429, true],
+        ['bad_response', 'token', 'bad_response', 200, false],
+        ['network', 'token', 'network', undefined, true],
+        ['profile', 'profile', 'rejected', 403, false],
+      ] as const) {
+        scenario = failure
+        const response = await callback(params)
+        assert.equal(response.status, 503)
+        const body = (await response.json()) as any
+        assert.equal(body.error.details.stage, stage)
+        assert.equal(body.error.details.reason, reason)
+        assert.equal(body.error.details.upstream_status, status)
+        assert.equal(body.error.retryable, retryable)
+        assert.equal(body.request_id, response.headers.get('x-request-id'))
+        assert.doesNotMatch(JSON.stringify(body), /private-|test-only|oauth_/)
+      }
+      scenario = 'invalid_client'
+      const page = await callback(params, 'text/html,application/xhtml+xml')
+      assert.equal(page.status, 303)
+      assert.equal(page.headers.get('referrer-policy'), 'no-referrer')
+      const destination = new URL(page.headers.get('location')!)
+      assert.equal(destination.pathname, '/login-error')
+      assert.equal(destination.searchParams.get('stage'), 'token')
+      assert.equal(destination.searchParams.get('reason'), 'invalid_client')
+      assert.equal(destination.searchParams.get('request_id'), page.headers.get('x-request-id'))
+      assert.doesNotMatch(JSON.stringify([logs, destination.href]), /test-only|private-|oauth_/)
+    },
+  )
+  await t.test(
+    'Password signup, session revocation and one-time recovery through production rewrites',
+    async () => {
+      const post = async (body: Record<string, string>, cookie = '', origin = 'https://atelier.example') =>
+        request('api/auth/password', {
+          method: 'POST',
+          headers: { origin, cookie, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+      const get = (cookie: string) => request('api/v1/me', { headers: { cookie } })
+      const session = (res: Response) => res.headers.get('set-cookie')!.split(';')[0]
+      const signup = { mode: 'register', username: '云端测试A', password: 'synthetic-password-01' }
+      assert.equal((await post(signup, '', 'https://elsewhere.example')).status, 403)
+      assert.equal((await post({ ...signup, role: 'admin' })).status, 422)
+      assert.equal((await post({ ...signup, password: 'short' })).status, 422)
+      const both = await Promise.all([post(signup), post({ ...signup, username: '云端测试a' })])
+      assert.deepEqual(both.map((x) => x.status).sort(), [200, 409])
+      const registered = both.find((x) => x.ok)!
+      const oldSession = session(registered)
+      const { recovery_code } = await registered.json()
+      assert.equal(recovery_code.length, 32)
+      assert.match(registered.headers.get('cache-control')!, /no-store/)
+      const me = await (await get(oldSession)).json()
+      assert.equal(me.user.role, 'contributor')
+      assert.equal(me.user.admitted, false)
+      assert.equal(me.password_enabled, true)
+      assert.ok(!JSON.stringify(me).includes('云端测试'))
+      assert.equal(me.user.credentials, undefined)
+      const account = await env.db.tx(false, (d) => d.get('accounts', me.user.id))
+      for (const sensitive of [signup.username, signup.password, recovery_code])
+        assert.ok(!JSON.stringify(account).includes(sensitive))
+      const login = { ...signup, mode: 'login' }
+      assert.equal((await post({ ...login, password: 'incorrect' })).status, 401)
+      const otherSession = session(await post(login))
+      const password = 'synthetic-password-02'
+      const changed = await post(
+        { mode: 'change', current_password: signup.password, password },
+        otherSession,
+      )
+      assert.equal(changed.status, 200)
+      const next = await changed.json()
+      assert.notEqual(next.recovery_code, recovery_code)
+      assert.equal((await get(oldSession)).status, 401)
+      assert.equal((await get(otherSession)).status, 401)
+      const grant = await request('api/v1/me/agents', {
+        method: 'POST',
+        headers: {
+          cookie: session(changed),
+          origin: 'https://atelier.example',
+          'Content-Type': 'application/json',
+          'Idempotency-Key': crypto.randomUUID(),
+        },
+        body: JSON.stringify({ name: 'Test agent', type: 'ai', scopes: ['review:write'] }),
+      })
+      assert.equal(grant.status, 201)
+      const { secret } = await grant.json()
+      const agentMe = () => request('api/v1/me', { headers: { authorization: `Bearer ${secret}` } })
+      const agent = await agentMe()
+      assert.equal(agent.status, 200)
+      assert.equal((await agent.json()).password_enabled, undefined)
+      assert.equal((await post(login)).status, 401)
+      const reset = { ...signup, mode: 'recover', password: 'synthetic-password-03', recovery_code }
+      assert.equal((await post(reset)).status, 401)
+      reset.recovery_code = next.recovery_code
+      const attempts = await Promise.all([post(reset), post(reset)])
+      assert.equal(attempts.filter((x) => x.ok).length, 1)
+      assert.equal((await post(reset)).status, 401)
+      assert.equal((await get(session(changed))).status, 401)
+      assert.equal((await agentMe()).status, 401)
+      const recovered = await post({ ...login, password: reset.password })
+      assert.equal(recovered.status, 200)
+      assert.equal((await (await get(session(recovered))).json()).user.id, me.user.id)
+      await env.db.quota('localhost', 'auth', 100, 600, 31)
+      const limited = await post(login)
+      assert.equal(limited.status, 429)
+      assert.ok(limited.headers.has('retry-after'))
+    },
+  )
   if (existsSync('dist/assets'))
     for (const f of readdirSync('dist/assets')) {
       const data = readFileSync('dist/assets/' + f, 'utf8')
