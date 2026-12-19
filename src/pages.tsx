@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { PasswordForm } from './auth.js'
+import { BatchImport } from './intake.js'
 import { ArrowRight, ChevronRight, KeyRound, Plus, ShieldCheck } from 'lucide-react'
 import {
   t,
@@ -211,6 +212,27 @@ export function Accounts() {
         </code>
         <CopyButton value={user.user.id} />
       </div>
+      {!agents && user.bootstrap_available && /^a_[a-zA-Z0-9_-]+$/.test(user.user.id) && (
+        <div className="inline">
+          <span>{t('尚未指定首位管理员', 'No initial administrator')}</span>
+          <CopyButton
+            value={`select atelier.bootstrap_admin('${user.user.id}');`}
+            caption={t('复制初始化 SQL', 'Copy initialization SQL')}
+          />
+        </div>
+      )}
+      {!agents && user.user.role === 'admin' && !user.user.suspended && (
+        <div className="inline">
+          <a href="/admin/import">{t('导入基线与候选', 'Import baselines and variants')}</a>
+          <a href="/moderation">{t('审核与权限', 'Moderation and roles')}</a>
+        </div>
+      )}
+      {!agents && !meta.demo && !user.agent && !user.user.suspended && !user.password_enabled && (
+        <details>
+          <summary>{t('合并已有站内账号', 'Merge existing account')}</summary>
+          <PasswordForm initial="merge" />
+        </details>
+      )}
       {!agents && !user.user.suspended && !user.agent && (user.password_enabled || !meta.demo) && (
         <details>
           <summary>
@@ -346,6 +368,12 @@ export function Accounts() {
             </a>
           ))}
           <h2>{t('我的投稿', 'Submissions')}</h2>
+          {!!user.imported_count && (
+            <p>
+              {t('已导入变体', 'Imported variants')} · {user.imported_count}{' '}
+              {user.user.role === 'admin' && <a href="/moderation">{t('审核队列', 'Moderation')}</a>}
+            </p>
+          )}
           {user.submissions.map((c: any) => (
             <article key={c.id}>
               <div className="inline">
@@ -408,6 +436,7 @@ function Release() {
   return (
     <div className="narrow stack">
       <h1>{t('发布与回滚', 'Publish and roll back')}</h1>
+      <a href="/admin/import">{t('导入基线与候选', 'Import baselines and variants')}</a>
       {stats && (
         <details>
           <summary>
@@ -552,10 +581,12 @@ export function Govern() {
   const [selected, choose] = useState<any[]>([]),
     [results, report] = useState<string[]>([])
   const [filter, search] = useState('')
-  const state = useGet(staff ? 'moderation' : null)
+  const [offset, setOffset] = useState(0)
+  const state = useGet(staff && path === '/moderation' ? 'moderation?offset=' + offset : null)
   if (!user) return <Login />
   if (!staff) return <p>{label('SCOPE_DENIED')}</p>
   const admin = user.user.role === 'admin'
+  if (path === '/admin/import') return admin ? <BatchImport /> : <p>{label('SCOPE_DENIED')}</p>
   if (admin && path === '/admin/baselines') return <Release />
   const d = state.data
   if (!d) return <State {...state} />
@@ -607,12 +638,14 @@ export function Govern() {
       <div className="heading">
         <h1>{t('审核队列', 'Moderation')}</h1>
         {admin && <a href="/admin/baselines">{t('基线管理', 'Manage baselines')}</a>}
+        {admin && <a href="/admin/import">{t('批量导入', 'Batch import')}</a>}
       </div>
       <select
         aria-label={t('审核队列', 'Moderation queue')}
         value={queue}
         onChange={(e) => {
           set(e.target.value)
+          setOffset(0)
           choose([])
           search('')
         }}
@@ -623,6 +656,31 @@ export function Govern() {
           </option>
         ))}
       </select>
+      {['pending', 'candidates'].includes(queue) && d.candidate_count > 100 && (
+        <div className="inline">
+          <button
+            disabled={offset === 0}
+            onClick={() => {
+              setOffset(offset - 100)
+              choose([])
+            }}
+          >
+            {t('上一页', 'Previous')}
+          </button>
+          <span>
+            {offset + 1}–{Math.min(offset + 100, d.candidate_count)} / {d.candidate_count}
+          </span>
+          <button
+            disabled={offset + 100 >= d.candidate_count}
+            onClick={() => {
+              setOffset(offset + 100)
+              choose([])
+            }}
+          >
+            {t('下一页', 'Next')}
+          </button>
+        </div>
+      )}
       {queue === 'accounts' && (
         <small>
           {t('在任管理员', 'Active admins')}:{' '}

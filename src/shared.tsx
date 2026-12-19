@@ -131,6 +131,10 @@ export const label = (key: string) =>
       LOGIN_UNAVAILABLE: t('此登录名不可用。', 'That login name is unavailable.'),
       REAUTH_REQUIRED: t('请先通过 Discord 重新验证身份。', 'Please reauthorize with Discord first.'),
       ALREADY_LINKED: t('此账户已有登录密码。', 'This account already has a password.'),
+      ACCOUNT_NOT_EMPTY: t(
+        '另一账号已有贡献、权限或代理，不能自动停用。请选择保留该账号或联系管理员。',
+        'The other account has contributions, roles or agents. Keep that account or contact an administrator.',
+      ),
       ALREADY_SIGNED_IN: t('已登录，请刷新页面。', 'Already signed in. Refresh the page.'),
       AUTH_CHANGED: t('登录信息已变更，请重新登录。', 'Credentials changed. Please sign in again.'),
       SCOPE_DENIED: t('没有操作权限', 'Permission denied'),

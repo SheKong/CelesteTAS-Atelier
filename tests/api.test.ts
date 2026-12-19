@@ -411,6 +411,68 @@ test('HTTP + PostgreSQL', async (t) => {
     assert.equal(limited.status, 429)
     assert.ok(limited.headers.get('retry-after'))
   })
+  await t.test(
+    'AT24 admin transfer is atomic, resumable, rights-gated and never repoints a project',
+    async () => {
+      const baseline = {
+        id: 'b_batch',
+        project: '2B-main',
+        script: vector,
+        sha256: b.sha256,
+        timing_metric: 'chapter_time',
+        ticks: 12,
+        source: 'fixture',
+        environment: 'test',
+      }
+      const { new_opportunity, patch, ...description } = sample({ ...b, id: baseline.id })
+      const item = {
+        ...new_opportunity,
+        ...description,
+        patch,
+        credit: 'test credit',
+        family: 'one',
+        external_id: 'x1',
+        result_sha256: '556d5569412bbd2f9bae8eb7972925f35e6669c3409608378374b12bd4cd4201',
+      }
+      const part = {
+        namespace: 'testing',
+        batch: 'test',
+        baseline,
+        items: [item],
+        publish: false,
+        rights: true,
+        usable: true,
+        rules: true,
+      }
+      const path = 'admin/import'
+      assert.equal((await call(path, 'Reviewer', part)).status, 403)
+      assert.equal((await call(path, 'Admin', { ...part, rights: false })).status, 422)
+      assert.equal((await ok(path + '/preview', 'Admin', part)).added, 1)
+      assert.equal(
+        (
+          await call(path, 'Admin', {
+            ...part,
+            items: [item, { ...item, external_id: 'x2', result_sha256: 'a'.repeat(64) }],
+          })
+        ).status,
+        409,
+      )
+      assert.equal((await call('baselines/' + baseline.id)).status, 404)
+      assert.equal((await ok(path, 'Admin', part)).added, 1)
+      assert.equal((await ok('opportunities?map=2B')).items.length, 0)
+      assert.equal((await ok(path, 'Admin', { ...part, publish: true })).promoted, 1)
+      assert.equal((await ok(path, 'Admin', part)).duplicates, 1)
+      assert.equal((await ok('opportunities?map=2B')).items.length, 1)
+      assert.equal(
+        (await call(path, 'Admin', { ...part, baseline: { ...baseline, id: 'other' } })).status,
+        409,
+      )
+      assert.equal(
+        (await call(path, 'Admin', { ...part, items: [{ ...item, credit: 'changed' }] })).status,
+        409,
+      )
+    },
+  )
   await t.test('AT27 read-only PostgreSQL rejects writes without a partial update', async () => {
     const ro = new DB(pool(url + '?options=-c%20default_transaction_read_only%3Don'))
     try {

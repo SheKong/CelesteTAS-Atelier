@@ -296,6 +296,67 @@ try {
   p.once('dialog', (d) => d.accept())
   await account.getByRole('button', { name: 'Apply changes' }).click()
   await p.getByText('Active admins: 2').waitFor()
+  await p.getByRole('link', { name: 'Batch import' }).click()
+  const sampleBase = parseBase('3,R\n2,R,J\n4\n3,L')
+  const baseline = {
+    project: '2B-main',
+    id: 'b_web_test',
+    sha256: sampleBase.sha256,
+    script: sampleBase.canonical,
+    timing_metric: 'chapter_time',
+    ticks: 12,
+    source: 'Fixture',
+    environment: 'Example only',
+  }
+  const row = {
+    code: 'shortlist',
+    pack: {
+      title: 'First contact',
+      visit_id: 'v01',
+      family: 'contact',
+      external_id: 'case1',
+      tags: ['retention'],
+      credit: 'Fixture',
+      source: 'claim',
+      advantage: 'A different first contact.',
+      blocker: 'The next jump has not been tested.',
+      advantage_types: ['route'],
+      patch: {
+        format: 'atelier.patch/1',
+        baseline_id: baseline.id,
+        baseline_sha256: baseline.sha256,
+        edits: [
+          { segment_id: 's1', start: 3, delete: 2, insert: ['1,J'] },
+          { segment_id: 's1', start: 6, delete: 1, insert: [] },
+        ],
+      },
+      result_sha256: '556d5569412bbd2f9bae8eb7972925f35e6669c3409608378374b12bd4cd4201',
+    },
+  }
+  await p
+    .locator('main input[type=file]')
+    .setInputFiles({
+      name: 'transfer.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(
+        JSON.stringify({
+          format: 'atelier.transfer/1',
+          namespace: 'fixture',
+          batch: 'one',
+          groups: [{ baseline, rows: [row] }],
+        }),
+      ),
+    })
+  await p.getByLabel('Publish selected variants too', { exact: false }).check()
+  await button('Preview selection').click()
+  await p.getByText('Preview passed', { exact: false }).waitFor()
+  await check(p, 'transfer-en-360')
+  await p.getByLabel('I confirm usability', { exact: false }).check()
+  p.once('dialog', (d) => d.accept())
+  await button('Import').click()
+  await p.getByText('Imported · 1 baselines', { exact: false }).waitFor()
+  const list = await (await p.request.get(origin + '/api/v1/opportunities?map=2B')).json()
+  assert.equal(list.items[0].title, 'First contact')
   await p.goto(url)
   await p.locator('.grades input').first().press('Space')
   await p.locator('textarea[name=reason]').first().fill('Retain for comparison')

@@ -38,5 +38,11 @@ npm run atelier -- undo <命名空间:批次> <管理员ID> --confirm
 ## 脚本边界
 
 - `atelier.patch/1`：一基全章原坐标；每次最多 32 处，插入、删除各 4096，插入行 1024。`1..9999` 加有序按钮 `LRUDJKXCZVGHSON` 或尾部 `F,角度[,幅度]`，保留 8 位十进制精度；相反方向及方向与 F 同时出现拒绝。示例见 [第 5.4 节](CelesteTAS-Atelier-SRS.md#s5)。
-- 单文件基线：规范后 2 MiB、200,000 显式输入、8192 段。`#lvl_`、`#room ` 编制访问；无标记为 `unknown`。仅支持受限 `console load[a/b/c]`、注释、部分声明、`***`、`AnalogMode`、`StunPause/EndStunPause`、`SkipInput`。暂停区和 SkipInput 后保守设为只读。导出候选移除成绩及识别到的完成声明。
+- 单文件基线：规范后 2 MiB、200,000 显式输入、8192 段。`#lvl_`、`#room ` 编制访问；无标记为 `unknown`。仅支持受限 `console load[a/b/c]`、`console hard`、`console rmx2`、`console hearts 4/15/23`、注释、部分声明、`***`、`AnalogMode`、`StunPause/EndStunPause`、`SkipInput`。暂停区、旧稿无角度 `F,` 及暂停区外的 SkipInput 后文为只读。双参数 SkipInput 仅限暂停区。导出候选移除成绩及识别到的完成声明。
 - 离线 `Read, 清单相对路径[, 起标签[, 止标签]]` 只读取已校验的同批内存文件，标签精确匹配独立 `#标签` 行，起点含、终点不含。静态 `Repeat, N` / `EndRepeat` 最大 9999 次，嵌套 8 层，Read 深度 12，总步骤 400,000。无法安全展开、存退脚本和未知指令请先在站外转换并人工审核。拒绝 `Unsafe`、`Add` 及动态执行。
+
+## 网页传输包
+
+管理员可在 `/admin/import` 选择 `atelier.transfer/1` 单文件 JSON。文件根字段为 `format, namespace, batch, groups[]`。每组有 `baseline`（`project, id, script, sha256, source, environment, ticks, timing_metric`）与 `rows[]`。每行的 `code` 供筛选，`pack` 包含 `external_id, family, title, tags, visit_id, credit, result_sha256` 及投稿的 `patch` 与描述字段。不得在文件中包含身份凭据或轨迹。ID 与内容摘要必须稳定。
+
+预检使用数据库快照，不发布内容。确认后每组按最多 100 个变体依次提交。选中的变体默认待审，基线始终公开；不能用导入覆盖不同的现行版。中断后可重新预检同一个包继续；相同来源编号与内容不重复入库。用同一包勾选直接发布可放行原批次未修改的待审稿，不能恢复隐藏稿。发布权限仅限管理员会话，所有操作记录在审计中。

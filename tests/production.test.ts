@@ -89,6 +89,9 @@ test('AT28 production function: clean catalogue, trusted origin, rewrites, demo 
     }
     const first = await login('10001'),
       second = await login('10002')
+    const bootstrapAvailable = async (cookie: string) =>
+      ((await (await site.request('/api/v1/me', { headers: { cookie } })).json()) as any).bootstrap_available
+    assert.equal(await bootstrapAvailable(first), true)
     const ids = await Promise.all([me(first), me(second)])
     assert.ok(ids.every((u) => u.role === 'contributor' && !u.admitted))
     const initialize = (id: string) => db.pool.query('select atelier.bootstrap_admin($1)', [id])
@@ -100,6 +103,7 @@ test('AT28 production function: clean catalogue, trusted origin, rewrites, demo 
     const initial = await me(owner),
       other = await me(member)
     assert.equal(initial.role, 'admin')
+    assert.equal(await bootstrapAvailable(first), false)
     assert.equal(other.role, 'contributor')
     assert.equal(initial.admitted, true)
     await migrate(db)
@@ -154,6 +158,35 @@ test('AT28 production function: clean catalogue, trusted origin, rewrites, demo 
     assert.equal(viaPassword.role, 'admin')
     assert.equal((await me(await login(winner ? '10001' : '10002'))).id, viaPassword.id)
     assert.equal(await db.tx(false, (d) => d.data.accounts.size), 2)
+    for (const keep of ['password', 'discord']) {
+      const username = '归并-' + keep
+      const discordCookie = await login(keep === 'password' ? '10003' : '10004')
+      const discordId = (await me(discordCookie)).id
+      const post = async (mode: string, cookie = '', password = 'test-only-synthetic') =>
+        site.request('/api/auth/password', {
+          method: 'POST',
+          headers: { origin: 'https://atelier.example', 'content-type': 'application/json', cookie },
+          body: JSON.stringify({
+            mode,
+            username,
+            password,
+            ...(mode === 'merge' ? { keep, confirm: true } : {}),
+          }),
+        })
+      const registered = await post('register')
+      const cookie = registered.headers.get('set-cookie')!.split(';')[0]
+      const passwordId = (await me(cookie)).id
+      const preferred = keep === 'password' ? passwordId : discordId
+      assert.equal((await post('merge', discordCookie, 'other-test-password')).status, 401)
+      assert.equal((await post('merge', cookie)).status, 403)
+      assert.equal((await post('merge', discordCookie)).status, 200)
+      assert.equal((await site.request('/api/v1/me', { headers: { cookie } })).status, 401)
+      assert.equal((await site.request('/api/v1/me', { headers: { cookie: discordCookie } })).status, 401)
+      const passwordSession = (await post('login')).headers.get('set-cookie')!.split(';')[0]
+      assert.equal((await me(passwordSession)).id, preferred)
+      assert.equal((await me(await login(keep === 'password' ? '10003' : '10004'))).id, preferred)
+      assert.equal((await me(passwordSession)).role, 'contributor')
+    }
   })
   await t.test(
     'OAuth failures distinguish provider stages and never echo callback or provider data',

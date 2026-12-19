@@ -23,6 +23,13 @@ const input = z.discriminatedUnion('mode', [
     recovery_code: z.string().trim().min(1).max(128),
   }),
   z.strictObject({ mode: z.literal('link'), username: name, password }),
+  z.strictObject({
+    mode: z.literal('merge'),
+    username: name,
+    password,
+    keep: z.enum(['discord', 'password']),
+    confirm: z.literal(true),
+  }),
   z.strictObject({ mode: z.literal('change'), current_password: z.string().min(1).max(256), password }),
 ])
 type Credentials = { login: string; verifier: string; recovery: string }
@@ -61,6 +68,77 @@ export async function passwordAuth(
   if (login) await database.quota(login, 'account-auth', 12, 600)
   if (data.mode === 'register') await database.quota(ip, 'register', 5, 3600)
   const find = (d: Store) => d.rows('accounts').find((x) => x.credentials && x.credentials.login === login)
+  if (data.mode === 'merge') {
+    const discordAccount = (d: Store) => {
+      const a = actor(d)
+      check(a && !a.agent && !a.user.suspended && !a.user.credentials && a.user.provider, 'SCOPE_DENIED', 403)
+      check(
+        a.token?.method === 'discord' && Date.parse(a.token.time) > Date.now() - 600000,
+        'REAUTH_REQUIRED',
+        401,
+      )
+      return a.user
+    }
+    const [discord, local] = await database.tx(false, (d) => [discordAccount(d), find(d)] as const)
+    check((await matches(data.password, local?.credentials)) && local, 'BAD_CREDENTIALS', 401)
+    await database.tx(true, (d) => {
+      const current = discordAccount(d),
+        other = find(d)
+      check(
+        current.id === discord.id &&
+          other?.id === local.id &&
+          other.credentials.verifier === local.credentials.verifier,
+        'AUTH_CHANGED',
+        409,
+      )
+      check(
+        other.provider === login && !other.discord_provider && !other.suspended && other.id !== current.id,
+        'ALREADY_LINKED',
+        409,
+      )
+      const [target, retire] = data.keep === 'discord' ? [current, other] : [other, current]
+      // Retire only a blank account. Neither privileges nor contributions can move.
+      check(
+        retire.role === 'contributor' &&
+          !retire.trusted &&
+          !retire.admitted &&
+          !(
+            ['agents', 'opportunities', 'baselines', 'candidates', 'reviews', 'activities', 'events'] as const
+          ).some((t) =>
+            d
+              .rows(t)
+              .some(
+                (r) =>
+                  r.owner === retire.id ||
+                  r.reviewer === retire.id ||
+                  r.target === retire.id ||
+                  r.credits?.includes(retire.id),
+              ),
+          ),
+        'ACCOUNT_NOT_EMPTY',
+        409,
+      )
+      for (const token of d.rows('tokens')) {
+        if (!token.agent && !token.revoked && [target.id, retire.id].includes(token.owner))
+          d.put('tokens', { ...token, revoked: now() })
+      }
+      d.put('accounts', {
+        id: retire.id,
+        name: uid('retired'),
+        retired: true,
+        suspended: true,
+        role: 'contributor',
+      })
+      const merged = d.put('accounts', {
+        ...target,
+        credentials: other.credentials,
+        ...(data.keep === 'password' ? { discord_provider: current.provider } : {}),
+      })
+      d.event('merge_login', retire.id, target.id, '', { public: false })
+      issue(d, merged)
+    })
+    return { ok: true }
+  }
   function account(d: Store) {
     const a = actor(d)
     check(!a?.agent, 'SCOPE_DENIED', 403)

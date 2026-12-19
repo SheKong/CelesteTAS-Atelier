@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { ArrowLeft, KeyRound, LogIn, UserPlus } from 'lucide-react'
 import { api, CopyButton, message, path, t, useApp } from './shared.js'
 
-type Mode = 'login' | 'register' | 'recover' | 'link' | 'change'
+type Mode = 'login' | 'register' | 'recover' | 'link' | 'change' | 'merge'
 
 export function PasswordForm({ initial = 'login' }: { initial?: Mode }) {
   const [mode, setMode] = useState(initial)
@@ -15,6 +15,7 @@ export function PasswordForm({ initial = 'login' }: { initial?: Mode }) {
     register: t('注册', 'Register'),
     recover: t('重设密码', 'Reset password'),
     link: t('添加站内登录', 'Add password sign-in'),
+    merge: t('合并已有站内账号', 'Merge existing account'),
     change: t('修改密码', 'Change password'),
   }
   function switchTo(next: Mode) {
@@ -30,7 +31,7 @@ export function PasswordForm({ initial = 'login' }: { initial?: Mode }) {
     if (busy) return
     const form = e.currentTarget
     const fields = new FormData(form)
-    if (mode !== 'login' && fields.get('password') !== fields.get('repeat')) {
+    if (mode !== 'login' && mode !== 'merge' && fields.get('password') !== fields.get('repeat')) {
       setError(t('两次密码不一致', 'Passwords do not match'))
       return
     }
@@ -38,7 +39,11 @@ export function PasswordForm({ initial = 'login' }: { initial?: Mode }) {
     setBusy(true)
     setError('')
     try {
-      const result = await api('/api/auth/password', { mode, ...Object.fromEntries(fields) })
+      const result = await api('/api/auth/password', {
+        mode,
+        ...Object.fromEntries(fields),
+        ...(mode === 'merge' ? { confirm: true } : {}),
+      })
       form.reset()
       if (result.recovery_code) setRecovery(result.recovery_code)
       else done()
@@ -85,6 +90,26 @@ export function PasswordForm({ initial = 'login' }: { initial?: Mode }) {
             {t('返回登录', 'Back to sign in')}
           </button>
         )}
+        {mode === 'merge' && (
+          <>
+            <label>
+              {t('保留哪个站内 ID 和权限', 'Account ID and roles to keep')}
+              <select name="keep" defaultValue="" required>
+                <option value="" disabled>
+                  {t('选择要保留的账号', 'Choose an account')}
+                </option>
+                <option value="discord">{t('当前 Discord 账号', 'Current Discord account')}</option>
+                <option value="password">{t('已有用户名密码账号', 'Existing password account')}</option>
+              </select>
+            </label>
+            <small>
+              {t(
+                '仅能合并空白贡献者账号。被合并的空账号将停用，两种登录方式共用保留账号的 ID、署名和权限。',
+                'Only an empty contributor account can be retired. Both logins will share the retained account, name and roles.',
+              )}
+            </small>
+          </>
+        )}
         {mode !== 'change' && (
           <label>
             {t('登录名', 'Login name')}
@@ -120,18 +145,18 @@ export function PasswordForm({ initial = 'login' }: { initial?: Mode }) {
           </label>
         )}
         <label key={mode}>
-          {mode === 'login' ? t('密码', 'Password') : t('新密码', 'New password')}
+          {mode === 'login' || mode === 'merge' ? t('密码', 'Password') : t('新密码', 'New password')}
           <input
             type="password"
             name="password"
             required
             minLength={mode === 'login' ? 1 : 12}
             maxLength={256}
-            autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+            autoComplete={mode === 'login' || mode === 'merge' ? 'current-password' : 'new-password'}
             placeholder={mode === 'login' ? '' : t('至少 12 个字符', 'At least 12 characters')}
           />
         </label>
-        {mode !== 'login' && (
+        {mode !== 'login' && mode !== 'merge' && (
           <label>
             {t('确认密码', 'Confirm password')}
             <input type="password" name="repeat" required autoComplete="new-password" maxLength={256} />
@@ -148,8 +173,19 @@ export function PasswordForm({ initial = 'login' }: { initial?: Mode }) {
         {error && (
           <div role="alert" className="notice">
             {error}
-            {mode === 'link' && <a href="/api/auth/login">{t('重新授权 Discord', 'Reauthorize Discord')}</a>}
+            {(mode === 'link' || mode === 'merge') && (
+              <a href="/api/auth/login">{t('重新授权 Discord', 'Reauthorize Discord')}</a>
+            )}
           </div>
+        )}
+        {mode === 'merge' && (
+          <label className="inline">
+            <input type="checkbox" required />
+            {t(
+              '确认停用另一个空账号，保留原密码及恢复码',
+              'Retire the other empty account and keep the existing password and recovery code',
+            )}
+          </label>
         )}
         <button className="accent" type="submit">
           {mode === 'login' ? <LogIn /> : mode === 'register' ? <UserPlus /> : <KeyRound />}

@@ -73,6 +73,24 @@ test('AT07 no commands, unsupported keys, overlap, excessive runs or spoofed att
   assert.throws(() => apply(b, { ...patch(edit(2, 1, [])), owner: 'fake' }))
   assert.throws(() => parseBase('Unsafe\n1'))
 })
+test('AT06 AT07 reviewed B/C starts, pause commands and legacy feather spans stay baseline-only', () => {
+  const text =
+    'console hearts 15\nconsole hard 9\n#lvl_01\n3,R\nStunPause\nSkipInput,3,1\n2,J\nEndStunPause\n2,F,\n1,L\n'
+  const base = parseBase(text)
+  assert.equal(base.canonical, text)
+  assert.deepEqual(
+    base.segments.map((s) => s.editable),
+    [true, false, false, true],
+  )
+  assert.equal(parseBase('console rmx2 6\n1,J').input_count, 1)
+  assert.throws(() => parseBase('console clrsav\n1'), /UNSUPPORTED_COMMAND/)
+  assert.throws(() => parseBase('SkipInput,3,1\n1'), /UNSUPPORTED_COMMAND/)
+  assert.throws(() => run('2,F,'))
+  assert.throws(
+    () => apply(base, { ...patch(edit(6, 1, ['1,J'], 's3')), baseline_sha256: base.sha256 }),
+    /PROTECTED_RANGE/,
+  )
+})
 test('AT11 priority-v1 and owner override', () => {
   const votes: Row[] = [],
     score = (n: number) => rank(n, votes, new Set(['author']), new Map())

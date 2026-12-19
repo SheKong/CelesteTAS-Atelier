@@ -9,6 +9,7 @@ import { FileResult, read } from './read.js'
 import { DB, stats, type Store } from './store.js'
 import { DiscordFailure, discordOAuth } from './discord.js'
 import { passwordAuth } from './password.js'
+import { intake } from './intake.js'
 
 function authenticate(db: Store, ctx: Context): Actor | undefined {
   const header = ctx.req.header('Authorization')
@@ -186,7 +187,7 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
     const provider = hash('discord:' + id)
     await db.tx(true, (d) => {
       const user =
-        d.rows('accounts').find((x) => x.provider === provider) ??
+        d.rows('accounts').find((x) => x.provider === provider || x.discord_provider === provider) ??
         d.put('accounts', {
           name: uid('tas'),
           provider,
@@ -204,7 +205,7 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
       method = req.method
     const request_id = c.res.headers.get('X-Request-ID')!
     const ip = source(c)
-    const preview = ['admin/preview', 'candidates/preview'].includes(path),
+    const preview = ['admin/preview', 'candidates/preview', 'admin/import/preview'].includes(path),
       isGet = method === 'GET'
     const data = isGet ? null : await requestBody(c, path.startsWith('admin/') ? 3200000 : 131072)
     if (!isGet) check(data && typeof data === 'object' && !Array.isArray(data))
@@ -221,7 +222,7 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
       !path.endsWith('/context')
     )
       await db.quota(ip, 'read', 120)
-    const result = await db.tx(!isGet, async (d, sql) => {
+    const result = await db.tx(!isGet && path !== 'admin/import/preview', async (d, sql) => {
       const a = authenticate(d, c)
       readerId = a?.user.id
       if (isGet) {
@@ -232,6 +233,8 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
         return { status: 200, body: read(d, a, path, q, origin, request_id) }
       }
       check(a, 'AUTH_REQUIRED', 401)
+      const bulk = method === 'POST' && (path === 'admin/import' || path === 'admin/import/preview')
+      if (bulk) check(admin(a), 'SCOPE_DENIED', 403)
       const key = req.header('Idempotency-Key')
       const id = hash(JSON.stringify([a.agent?.id || a.user.id, method, path, key])),
         digest = hash(JSON.stringify([q.toString(), data]))
@@ -247,7 +250,10 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
         if (!admin(a) && !path.startsWith('moderation') && method !== 'DELETE')
           check((await stats(sql)).percent < 95, 'CAPACITY_LIMIT', 503)
       }
-      const reply = write(d, a, path, method, data, q, req.header('if-match') || null, origin)
+      if (bulk && !preview) check((await stats(sql)).percent < 85, 'CAPACITY_LIMIT', 503)
+      const reply = bulk
+        ? { status: 200, body: intake(d, a, data, preview) }
+        : write(d, a, path, method, data, q, req.header('if-match') || null, origin)
       const bucket = preview
         ? 'preview'
         : path === 'candidates'

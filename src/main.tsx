@@ -544,7 +544,7 @@ function App() {
       <Baselines />
     ) : path === '/me' || path === '/settings/agents' ? (
       <Accounts />
-    ) : path === '/moderation' || path === '/admin/baselines' ? (
+    ) : path === '/moderation' || path === '/admin/baselines' || path === '/admin/import' ? (
       <Govern />
     ) : path === '/rules' || path === '/agents' ? (
       <Guide />

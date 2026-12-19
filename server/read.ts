@@ -292,12 +292,16 @@ export function read(
   if (type === 'me') {
     check(a, 'AUTH_REQUIRED', 401)
     const owned = (r: Row) => mine(a, r)
-    const submissions = db
+    const ownCandidates = db
       .rows('candidates')
       .filter((c) => owned(c) && !['hidden', 'purged'].includes(c.visibility))
       .sort(byTime)
-      .map((c) => candidate(c, origin))
-    if (id === 'submissions') return list(submissions)
+    if (id === 'submissions') {
+      const result = list(ownCandidates)
+      return { ...result, items: result.items.map((c) => candidate(c, origin)) }
+    }
+    const submissions = ownCandidates.filter((c) => !c.batch).map((c) => candidate(c, origin))
+    const submissionIds = new Set(submissions.map((c) => c.id))
     const activities = db.rows('activities').filter((r) => owned(r) && !r.hidden && !r.closed)
     const reviews = db.rows('reviews').filter((r) => owned(r) && r.visibility !== 'hidden')
     const watching = new Set(
@@ -310,14 +314,21 @@ export function read(
           e.seq > (a.user.cursor || 0) &&
           e.owner !== a.user.id &&
           (watching.has(e.opportunity) || e.project) &&
-          (e.public || submissions.some((x) => x.id === e.target)),
+          (e.public || submissionIds.has(e.target)),
       )
       .map(({ action, target, seq, opportunity, time }) => ({ action, target, seq, opportunity, time }))
     return {
       user: publicUser(a.user),
+      bootstrap_available:
+        !a.agent &&
+        !a.user.suspended &&
+        !!a.user.provider &&
+        !db.rows('accounts').some((u) => u.role === 'admin') &&
+        !db.rows('events').some((e) => e.action === 'bootstrap_admin'),
       password_enabled: a.agent ? undefined : !!a.user.credentials,
       agent: a.agent,
       submissions,
+      imported_count: ownCandidates.length - submissions.length,
       reviews,
       activities,
       notifications: a.user.notifications === false ? [] : notifications,
@@ -336,17 +347,34 @@ export function read(
     check(moderator(a), 'SCOPE_DENIED', 403)
     const allowed = (x: Row) =>
       moderator(a, db.get('projects', x.project || db.get('opportunities', x.opportunity).project))
+    const matched = db
+      .rows('candidates')
+      .filter(
+        (c) => allowed(c) && c.visibility !== 'purged' && (!q.has('batch') || c.batch === q.get('batch')),
+      )
+    const offset = Number(q.get('offset') || 0)
+    check(Number.isSafeInteger(offset) && offset >= 0)
+    const sorted = matched.sort(
+      (a, b) =>
+        Number(b.visibility === 'pending' || !!b.correction) -
+          Number(a.visibility === 'pending' || !!a.correction) || byTime(a, b),
+    )
     return {
-      candidates: db
-        .rows('candidates')
-        .filter((c) => allowed(c) && c.visibility !== 'purged')
+      candidate_count: matched.length,
+      candidates: sorted
+        .slice(offset, offset + 100)
         .map((c) => ({ ...candidate(c, origin), correction: c.correction })),
       opportunities: db.rows('opportunities').filter(allowed),
       reviews: db.rows('reviews').filter(allowed),
       activities: db
         .rows('activities')
         .filter((r) => r.opportunity && allowed(r) && !['work', 'follow'].includes(r.kind)),
-      accounts: admin(a) ? db.rows('accounts').map(publicUser) : [],
+      accounts: admin(a)
+        ? db
+            .rows('accounts')
+            .filter((x) => !x.retired)
+            .map(publicUser)
+        : [],
       events: db
         .rows('events')
         .filter((e) => admin(a) || (e.opportunity && allowed(e)))

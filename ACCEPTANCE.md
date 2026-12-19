@@ -4,7 +4,7 @@
 
 ## 运行记录
 
-Windows，Node 24.11.1，PostgreSQL 18，Chrome。多登录方式、多管理员与迁移回归：`npm run build`、`npm test`（25/25，含父测试）、`npm run e2e` 均成功。首轮另通过 `npm run bench`、`npm run atelier -- demo-dry-run examples`、`node scripts/agent-example.mjs`、`npm audit`。命令和干净环境步骤见 [README](README.md)。每次回归需同步修改本表，不将测试数量等同于 AT 数量。
+Windows，Node 24.11.1，PostgreSQL 18，Chrome。账号合并与网页导入回归：`npm run build`、`npm test`（27/27，含父测试）、`npm run e2e` 均成功。首轮另通过 `npm run bench`、`npm run atelier -- demo-dry-run examples`、`node scripts/agent-example.mjs`、`npm audit`。命令和干净环境步骤见 [README](README.md)。每次回归需同步修改本表，不将测试数量等同于 AT 数量。
 
 - K = [内核](tests/core.test.ts)，H = [HTTP + PostgreSQL](tests/api.test.ts)，B = [Playwright](tests/browser.ts)，I = [导入与恢复](tests/ops.test.ts)，P = [生产入口](tests/production.test.ts)，L = [容量与延迟](tests/bench.ts)。
 - 数据来自 [固定夹具](scripts/fixtures.ts) 和 [合成清单](examples/manifest.json)。H 通过 Hono Request 执行；两套连接池竞争真实 PostgreSQL 事务。B 启动独立回环服务器，每个匿名视口隔离配额。P 调用生产函数入口及改写参数，未访问 Vercel。
@@ -38,7 +38,7 @@ Windows，Node 24.11.1，PostgreSQL 18，Chrome。多登录方式、多管理员
 | AT21 | 数据库唯一键、24h 请求幂等 | 通过 H：相同补丁并发只建一稿，重复尝试 ID 一致，改变正文 409。 |
 | AT22 | 私有隔离、隐藏与恢复、下载前复查 | 通过 H：匿名和非作者均 404，私有重复不披露，旧 ETag 不能读取下架稿。 |
 | AT23 | 响应式、可见焦点、剪贴板退路、双语控件 | 通过 B：中英文 360×800、768×1024、1440×900 首页与详情无水平溢出；中英文窄屏投稿、评分、审核及主要键盘操作、复制失败选中退路通过。非完整读屏审计，部分协议字段仍为英文。 |
-| AT24 | 清单、逐行回执、私有导入与撤销 | 通过 I + CLI：6 个样本行预演、重复载荷不增长、缺引用定位到第 2 行、发布后撤销。未使用真实研究包。 |
+| AT24 | 清单、逐行回执、私有导入与撤销 | 通过 I + CLI + B + H：合成包预演、缺引用定位、授权、分块失败回滚、重复去重、发布后撤销。另在隔离 PostgreSQL 对脱敏研究包预演、写入、重导与逐稿重建；不代表生产发布。 |
 | AT25 | codec、容量、负载与条件缓存 | 本地通过 L/H：见下表；不外推到远端、跨区域或线上限流开启时的延迟。 |
 | AT26 | 备份、空库恢复、指纹及角色 | 通过 I：在另一空库迁移、恢复并清除进程缓存后重算所有结果和排名，核验管理员、隐藏与撤销，未恢复令牌。 |
 | AT27 | 机器错误、退避、版本提示与恢复入口 | 通过 H/B：过期游标 409、增量 410、429/Retry-After、故障补丁 503、修复后 304；网页限流后重试、浏览器离线、跨版本保留草稿并清空旧锚点、显式重定位后再次预检、只读数据库拒写均通过。 |

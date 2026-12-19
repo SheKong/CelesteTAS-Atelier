@@ -136,7 +136,11 @@ export function parseBase(raw: string) {
     if (!line) continue
     check(!/[\0-\x1f\x7f]/.test(line) && line.length <= 512, 'INVALID_INPUT', 422, { field })
     if (/^\d/.test(line)) {
-      const { key, n } = run(line, field)
+      // Preserve legacy baseline-only feather holds exactly. Candidates must
+      // still supply a numeric angle, and may not replace the ambiguous run.
+      const legacy = /^([1-9]\d{0,3}),F,$/.exec(line)
+      const { key, n } = legacy ? { key: ',F,', n: Number(legacy[1]) } : run(line, field)
+      if (legacy) active = undefined
       check(count + n <= 200000, 'LIMIT_EXCEEDED', 413, { field, limit: 200000 })
       if (!active) {
         if (!visit) visit = 1
@@ -146,8 +150,8 @@ export function parseBase(raw: string) {
           segment_id: `s${segments.length + 1}`,
           start: count + 1,
           length: 0,
-          editable: !locked,
-          reason: locked || undefined,
+          editable: !locked && !legacy,
+          reason: locked || (legacy ? 'Legacy feather' : undefined),
         }
         segments.push(segment)
         check(segments.length <= 8192, 'LIMIT_EXCEEDED', 413, { limit: 8192 })
@@ -157,6 +161,7 @@ export function parseBase(raw: string) {
       segments.at(-1)!.length += n
       count += n
       for (let j = 0; j < n; j++) active.push(key)
+      if (legacy) active = undefined
       continue
     }
     active = undefined
@@ -171,10 +176,14 @@ export function parseBase(raw: string) {
     } else if (/^EndStunPause$/i.test(line)) {
       check(locked === 'StunPause')
       locked = ''
-    } else if (/^SkipInput(?:[ ,]+\d+)?$/i.test(line)) locked = 'SkipInput'
-    else
+    } else if (
+      /^SkipInput(?:[ ,]+\d+)?$/i.test(line) ||
+      (locked === 'StunPause' && /^SkipInput,\d+,\d+$/i.test(line))
+    ) {
+      if (locked !== 'StunPause') locked = 'SkipInput'
+    } else
       check(
-        /^(?:#[^;]*|console\s+load(?:[abc])?\s+[\w.-]+(?:\s+[\w.-]+){0,3}|AnalogMode[ ,]+(?:Ignore|Circle|Square|Precise)|\*\*\*\d*)$/i.test(
+        /^(?:#[^;]*|console\s+load(?:[abc])?\s+[\w.-]+(?:\s+[\w.-]+){0,3}|console (?:hard|rmx2) [1-9]|console hearts (?:4|15|23)|AnalogMode[ ,]+(?:Ignore|Circle|Square|Precise)|\*\*\*\d*)$/i.test(
           line,
         ),
         'UNSUPPORTED_COMMAND',
