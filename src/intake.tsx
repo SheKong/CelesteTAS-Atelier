@@ -34,7 +34,7 @@ export function BatchImport() {
       !preview &&
       !confirm(
         t(
-          `确认公开 ${selectedGroups.length} 份基线，${direct ? '发布' : '送审'} ${count} 个变体？`,
+          `确认公开 ${selectedGroups.length} 份基线，${direct ? '发布' : '送审'} ${count} 种候选改法？`,
           `Publish ${selectedGroups.length} baselines and ${direct ? 'publish' : 'stage'} ${count} variants?`,
         ),
       )
@@ -86,7 +86,7 @@ export function BatchImport() {
       </div>
       <fieldset disabled={busy} className="stack">
         <label>
-          {t('基线与候选包', 'Baseline and variant bundle')} · atelier.transfer/1
+          {t('基线与候选改法包', 'Baseline and variant bundle')} · atelier.transfer/1
           <input
             type="file"
             accept=".json"
@@ -183,7 +183,7 @@ export function BatchImport() {
             </div>
             <p>
               {selectedGroups.length} {t('份公开基线', 'public baselines')} · {count}{' '}
-              {t('个变体', 'variants')}
+              {t('种候选改法', 'variants')}
             </p>
             <details>
               <summary>{t('版本、来源和样本', 'Versions, credits and samples')}</summary>
@@ -210,7 +210,7 @@ export function BatchImport() {
                   setStatus('')
                 }}
               />
-              {t('同时公开所选变体（默认仅送审）', 'Publish selected variants too (otherwise pending)')}
+              {t('同时公开所选候选改法（默认仅送审）', 'Publish selected variants too (otherwise pending)')}
             </label>
             <button disabled={!selectedGroups.length} onClick={() => run(true)}>
               <FileCheck />
@@ -221,7 +221,7 @@ export function BatchImport() {
                 <label className="inline">
                   <input type="checkbox" checked={approved} onChange={(e) => approve(e.target.checked)} />
                   {t(
-                    '已确认原稿可用、规则一致、署名与公开再分发授权。',
+                    '已确认基线 TAS 可用、规则一致、署名与公开再分发授权。',
                     'I confirm usability, rules, attribution and public redistribution rights.',
                   )}
                 </label>

@@ -171,7 +171,7 @@ function Home() {
           {r.working > 0 && (
             <small className="working">
               <Users />
-              {t('接手中', 'Active')}
+              {t('有人在试', 'Active')}
             </small>
           )}
         </div>
@@ -205,7 +205,7 @@ function Home() {
         <h1>{t('候选仓库', 'Candidates')}</h1>
         <a className="btn primary" href="/submit">
           <Plus />
-          {t('提交候选', 'Submit candidate')}
+          {t('提交改法', 'Submit a variant')}
         </a>
       </div>
       <Handoff />
@@ -323,7 +323,7 @@ function Home() {
           {['working', 'has_attempts'].map((k) => (
             <select key={k} name={k} defaultValue={query.get(k) || ''}>
               <option value="">
-                {k === 'working' ? t('接手状态', 'Working') : t('尝试记录', 'Attempts')}
+                {k === 'working' ? t('是否有人在试', 'Working') : t('尝试记录', 'Attempts')}
               </option>
               <option value="true">{t('有', 'Yes')}</option>
               <option value="false">{t('无', 'No')}</option>
