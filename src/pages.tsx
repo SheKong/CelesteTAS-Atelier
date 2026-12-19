@@ -202,9 +202,14 @@ export function Accounts() {
           {agents ? user.user.name : t('代理设置', 'Agents')}
         </a>
       </div>
-      <p>
-        {user.user.name} · {label(user.user.role)} · {user.user.id}
-      </p>
+      <div className="inline">
+        <b>{user.user.name}</b>
+        <span className="tag">{label(user.user.role)}</span>
+        <code>
+          {t('站内 ID', 'Account ID')}: {user.user.id}
+        </code>
+        <CopyButton value={user.user.id} />
+      </div>
       {!agents && (
         <details>
           <summary>{t('公开资料与通知', 'Profile and notifications')}</summary>
@@ -551,7 +556,6 @@ export function Govern() {
     evidence: ['reviewed', 'disputed', 'request', 'reject'],
     solutions: ['reviewed', 'disputed', 'request', 'reject'],
     flags: ['resolve', 'claim'],
-    accounts: ['admit', 'trust', 'untrust', 'moderator', 'contributor', 'admin', 'suspend', 'resume'],
     discussion: ['hide', 'restore'],
     events: [],
   }
@@ -565,7 +569,7 @@ export function Govern() {
     flags: t('举报与申诉', 'Flags & appeals'),
     discussion: t('讨论', 'Discussion'),
     events: t('审计', 'Audit'),
-    ...(admin ? { accounts: t('账户', 'Accounts') } : {}),
+    ...(admin ? { accounts: t('账户与权限', 'Accounts & roles') } : {}),
   }
   const items = (
     d[queue] ||
@@ -583,7 +587,9 @@ export function Govern() {
   ).filter(
     (x: any) =>
       !filter ||
-      [x.title, x.name, x.id, x.owner, x.project, x.baseline, x.kind].some((v) => v?.includes(filter)),
+      [x.title, x.name, x.id, x.owner, x.project, x.baseline, x.kind, x.role, label(x.role || '')].some((v) =>
+        v?.includes(filter),
+      ),
   )
   return (
     <div className="narrow stack">
@@ -592,6 +598,7 @@ export function Govern() {
         {admin && <a href="/admin/baselines">{t('基线管理', 'Manage baselines')}</a>}
       </div>
       <select
+        aria-label={t('审核队列', 'Moderation queue')}
         value={queue}
         onChange={(e) => {
           set(e.target.value)
@@ -605,6 +612,12 @@ export function Govern() {
           </option>
         ))}
       </select>
+      {queue === 'accounts' && (
+        <small>
+          {t('在任管理员', 'Active admins')}:{' '}
+          {d.accounts.filter((x: any) => x.role === 'admin' && !x.suspended).length}
+        </small>
+      )}
       <input
         type="search"
         placeholder={t('按项目、作者、ID 筛选', 'Filter by project, owner or ID')}
@@ -642,109 +655,196 @@ export function Govern() {
       )}
       {results.length > 0 && <pre>{results.join('\n')}</pre>}
       {!items.length && <p>{t('暂无记录', 'No records')}</p>}
-      {items.map((r: any) => (
-        <article key={queue + r.id} className="stack">
-          <div className="inline">
-            {queue === 'pending' && (
-              <input
-                type="checkbox"
-                aria-label={r.id}
-                disabled={r.owner === user.user.id}
-                checked={selected.some((x) => x.id === r.id)}
-                onChange={(e) =>
-                  choose(e.target.checked ? [...selected, r] : selected.filter((x) => x.id !== r.id))
-                }
-              />
-            )}
-            <b>{r.title || r.name || r.action || r.kind}</b>
-            <code>{r.id}</code>
-            <span>{label(r.status || r.visibility || '')}</span>{' '}
-            {r.owner === user.user.id && t('利益冲突', 'Conflict')}
-            {(r.url || r.candidate || r.opportunity) && (
-              <a href={r.url || (r.candidate ? '/c/' + r.candidate : '/o/' + r.opportunity)}>
-                {t('查看', 'View')} <ChevronRight />
+      {items.map((r: any) =>
+        queue === 'accounts' ? (
+          <AccountAccess key={r.id + ':' + r.rev} account={r} />
+        ) : (
+          <article key={queue + r.id} className="stack">
+            <div className="inline">
+              {queue === 'pending' && (
+                <input
+                  type="checkbox"
+                  aria-label={r.id}
+                  disabled={r.owner === user.user.id}
+                  checked={selected.some((x) => x.id === r.id)}
+                  onChange={(e) =>
+                    choose(e.target.checked ? [...selected, r] : selected.filter((x) => x.id !== r.id))
+                  }
+                />
+              )}
+              <b>{r.title || r.name || r.action || r.kind}</b>
+              <code>{r.id}</code>
+              <span>{label(r.status || r.visibility || '')}</span>{' '}
+              {r.owner === user.user.id && t('利益冲突', 'Conflict')}
+              {(r.url || r.candidate || r.opportunity) && (
+                <a href={r.url || (r.candidate ? '/c/' + r.candidate : '/o/' + r.opportunity)}>
+                  {t('查看', 'View')} <ChevronRight />
+                </a>
+              )}
+            </div>
+            <p>
+              {r.advantage || r.reason || r.conclusion || r.body} {r.reason_public}
+            </p>
+            <details>
+              <summary>{t('核对详情', 'Inspect')}</summary>
+              <pre>{JSON.stringify(r, null, 2)}</pre>
+            </details>
+            {admin && r.solution && r.status === 'reviewed' && (
+              <a
+                href={`/admin/baselines?project=${d.candidates.find((x: any) => x.id === r.candidate)?.project}&adopt=${r.id}`}
+              >
+                {t('采纳到基线', 'Adopt into baseline')}
               </a>
             )}
-          </div>
-          <p>
-            {r.advantage || r.reason || r.conclusion || r.body} {r.reason_public}
-          </p>
-          <details>
-            <summary>{t('核对详情', 'Inspect')}</summary>
-            <pre>{JSON.stringify(r, null, 2)}</pre>
-          </details>
-          {admin && r.solution && r.status === 'reviewed' && (
-            <a
-              href={`/admin/baselines?project=${d.candidates.find((x: any) => x.id === r.candidate)?.project}&adopt=${r.id}`}
-            >
-              {t('采纳到基线', 'Adopt into baseline')}
-            </a>
-          )}
-          {queue !== 'events' && (
-            <Action
-              submit={async (f) => {
-                const action = String(f.get('action'))
-                if (
-                  action === 'purge' &&
-                  !confirm(t('确认永久清除已隐藏的输入？', 'Permanently remove hidden input?'))
-                )
-                  return false
-                await api(
-                  'moderation',
-                  {
-                    target: r.id,
-                    action,
-                    reason: f.get('reason'),
-                    related: field(f, 'related'),
-                    map: field(f, 'map'),
-                    confirm: action === 'purge',
-                    ...(f.has('local')
-                      ? {
-                          local: +f.get('local')!,
-                          resources: +f.get('resources')!,
-                          persistence: +f.get('persistence')!,
-                          reproduced: f.has('reproduced'),
-                        }
-                      : {}),
-                  },
-                  'POST',
-                  r.rev,
-                )
-                notify(t('已处理', 'Processed') + ' · ' + r.id)
-              }}
-              className="inline"
-            >
-              <Select name="action" values={actions[queue]} />
-              {queue === 'opportunities' && (
-                <input name="related" placeholder={t('目标 / 代表 / 证据 ID', 'Related ID')} />
-              )}
-              {queue === 'accounts' && <input name="map" placeholder={t('审核地图', 'Map restriction')} />}
-              {r.kind === 'evidence' && (
-                <>
-                  <label>
-                    L<Select name="local" values={['0', '8', '16', '24']} />
-                  </label>
-                  <label>
-                    R<Select name="resources" values={['0', '5', '10']} />
-                  </label>
-                  <label>
-                    T<Select name="persistence" values={['0', '6', '12']} />
-                  </label>
-                  <label className="inline">
-                    <input name="reproduced" type="checkbox" />
-                    {t('第二方复现', 'Independent reproduction')}
-                  </label>
-                </>
-              )}
-              <input name="reason" required placeholder={t('处置理由', 'Reason')} />
-              <button className="accent">
-                <ShieldCheck />
-                {t('处理', 'Decide')}
-              </button>
-            </Action>
-          )}
-        </article>
-      ))}
+            {queue !== 'events' && (
+              <Action
+                submit={async (f) => {
+                  const action = String(f.get('action'))
+                  if (
+                    action === 'purge' &&
+                    !confirm(t('确认永久清除已隐藏的输入？', 'Permanently remove hidden input?'))
+                  )
+                    return false
+                  await api(
+                    'moderation',
+                    {
+                      target: r.id,
+                      action,
+                      reason: f.get('reason'),
+                      related: field(f, 'related'),
+                      map: field(f, 'map'),
+                      confirm: action === 'purge',
+                      ...(f.has('local')
+                        ? {
+                            local: +f.get('local')!,
+                            resources: +f.get('resources')!,
+                            persistence: +f.get('persistence')!,
+                            reproduced: f.has('reproduced'),
+                          }
+                        : {}),
+                    },
+                    'POST',
+                    r.rev,
+                  )
+                  notify(t('已处理', 'Processed') + ' · ' + r.id)
+                }}
+                className="inline"
+              >
+                <Select name="action" values={actions[queue]} />
+                {queue === 'opportunities' && (
+                  <input name="related" placeholder={t('目标 / 代表 / 证据 ID', 'Related ID')} />
+                )}
+                {r.kind === 'evidence' && (
+                  <>
+                    <label>
+                      L<Select name="local" values={['0', '8', '16', '24']} />
+                    </label>
+                    <label>
+                      R<Select name="resources" values={['0', '5', '10']} />
+                    </label>
+                    <label>
+                      T<Select name="persistence" values={['0', '6', '12']} />
+                    </label>
+                    <label className="inline">
+                      <input name="reproduced" type="checkbox" />
+                      {t('第二方复现', 'Independent reproduction')}
+                    </label>
+                  </>
+                )}
+                <input name="reason" required placeholder={t('处置理由', 'Reason')} />
+                <button className="accent">
+                  <ShieldCheck />
+                  {t('处理', 'Decide')}
+                </button>
+              </Action>
+            )}
+          </article>
+        ),
+      )}
     </div>
+  )
+}
+
+function AccountAccess({ account }: { account: any }) {
+  const { user } = useApp()
+  const [action, select] = useState('')
+  const roles = ['contributor', 'moderator', 'admin']
+  const choices = account.suspended
+    ? ['resume']
+    : [
+        ...roles.filter((role) => role !== account.role || role === 'moderator'),
+        ...(!account.admitted ? ['admit'] : []),
+        account.trusted ? 'untrust' : 'trust',
+        'suspend',
+      ]
+  const self = account.id === user.user.id
+  return (
+    <article className="stack">
+      <div className="inline">
+        <b>{account.name}</b>
+        <code>{account.id}</code>
+        <span className="tag">
+          {label(account.role)} {account.map}
+        </span>
+        {account.trusted && <span>{t('可信', 'Trusted')}</span>}
+        {account.suspended && <span>{t('已停权', 'Suspended')}</span>}
+        {self && <small>{t('当前账户', 'Current account')}</small>}
+      </div>
+      {!self && (
+        <Action
+          className="inline"
+          submit={async (f) => {
+            const confirmChange =
+              action === 'admin' ||
+              (account.role === 'admin' && roles.includes(action)) ||
+              action === 'suspend'
+            if (
+              confirmChange &&
+              !confirm(`${account.name} (${account.id}) · ${label(account.role)} → ${label(action)}?`)
+            )
+              return false
+            await api(
+              'moderation',
+              {
+                target: account.id,
+                action,
+                reason: f.get('reason'),
+                map: field(f, 'map'),
+                confirm: confirmChange,
+              },
+              'POST',
+              account.rev,
+            )
+          }}
+        >
+          <select
+            name="action"
+            required
+            aria-label={t('变更权限', 'Change access')}
+            value={action}
+            onChange={(e) => select(e.target.value)}
+          >
+            <option value="">{t('变更权限', 'Change access')}</option>
+            {choices.map((k) => (
+              <option key={k} value={k}>
+                {label(k)}
+              </option>
+            ))}
+          </select>
+          {action === 'moderator' && (
+            <input
+              name="map"
+              defaultValue={account.map}
+              placeholder={t('审核地图，留空为全部', 'Map, blank for all')}
+            />
+          )}
+          <input name="reason" required placeholder={t('变更理由', 'Reason')} />
+          <button className="accent">
+            <ShieldCheck />
+            {t('应用变更', 'Apply changes')}
+          </button>
+        </Action>
+      )}
+    </article>
   )
 }

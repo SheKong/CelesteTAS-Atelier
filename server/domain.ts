@@ -314,8 +314,11 @@ function decide(db: Store, a: Actor, body: any, rev: string | null) {
     else if (action === 'suspend' || action === 'resume') changes.suspended = action === 'suspend'
     else {
       check(['admin', 'moderator', 'contributor'].includes(action))
+      if (action === 'admin' || r.role === 'admin') check(confirm, 'CONFIRM_REQUIRED')
+      if (action === 'admin') check(!r.suspended, 'ACCOUNT_SUSPENDED', 409)
       changes.role = action
-      changes.map = map
+      changes.map = action === 'moderator' ? map : undefined
+      if (action !== 'contributor') changes.admitted = true
     }
   } else if (action === 'claim') changes.claimed_by = mod
   else if (table === 'opportunities') {
@@ -418,6 +421,7 @@ function decide(db: Store, a: Actor, body: any, rev: string | null) {
     opportunity: o?.id,
     public: table === 'opportunities' || out.visibility === 'published' || r.visibility === 'published',
     related,
+    ...(table === 'accounts' && { previous_role: r.role, role: out.role, map: out.map }),
   })
   return { id: out.id, rev: out.rev }
 }

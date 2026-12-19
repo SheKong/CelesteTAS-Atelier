@@ -179,17 +179,16 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
     check(profile.ok, 'AUTH_UNAVAILABLE', 503)
     const { id } = await profile.json()
     check(/^\d+$/.test(id))
-    const provider = hash('discord:' + id),
-      isAdmin = process.env.ADMIN_DISCORD_ID === id
+    const provider = hash('discord:' + id)
     const user = await db.tx(
       true,
       (d) =>
         d.rows('accounts').find((x) => x.provider === provider) ??
         d.put('accounts', {
-          name: 'tas_' + provider.slice(0, 9),
+          name: uid('tas'),
           provider,
-          role: isAdmin ? 'admin' : 'contributor',
-          admitted: isAdmin,
+          role: 'contributor',
+          admitted: false,
         }),
     )
     await session(db, c, user.id)

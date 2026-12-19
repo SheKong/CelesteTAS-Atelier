@@ -8,3 +8,15 @@ dist/
 *.tsbuildinfo
 playwright-report/
 test-results/
+backups/
+*.dump
+*.backup
+*.pem
+*.key
+*.pfx
+*.local
+*.jsonl.gz
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

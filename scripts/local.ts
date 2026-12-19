@@ -2,11 +2,10 @@ import EmbeddedPostgres from 'embedded-postgres'
 import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
-import { DB, pool, catalogue } from '../server/store.js'
+import { DB, pool } from '../server/store.js'
 
 export async function migrate(db: DB) {
   await db.pool.query(readFileSync(new URL('../migrations/001.sql', import.meta.url), 'utf8'))
-  await db.tx(true, catalogue)
 }
 export async function local(port = 55671, persistent = false) {
   if (process.env.VERCEL || process.env.NODE_ENV === 'production')

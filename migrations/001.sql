@@ -53,4 +53,51 @@ create table if not exists requests(id text primary key,digest text not null,rep
 create table if not exists quotas(id text primary key, used bigint not null,expires timestamptz not null);
 create index if not exists quota_expiry on quotas(expires);
 create table if not exists errors(request_id text primary key, code text not null, time timestamptz default now());
+
+-- Keep SQL-only initialization equivalent to the CLI. Re-running the migration
+-- must not reset any existing current pointers or project configuration.
+select revision from state for update;
+with maps as (
+  select n::text || side as map
+  from generate_series(1,8) as n cross join unnest(array['A','B','C']) as side
+  union all select '9'
+), added as (
+  insert into projects(id,d)
+  select map || '-main', jsonb_build_object(
+    'id',map || '-main','map',map,'category','main','ruleset','main-v1',
+    'constraints','Standard chapter / main','current_id',null,'rev',1,
+    'time',to_char(now() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  ) from maps
+  on conflict do nothing returning id
+)
+update state set revision=revision+1 where exists(select from added);
+
+-- Database operators only. Web sign-in never confers a role. Serialize against
+-- ordinary writes and invalidate the same revision used by server snapshots.
+create or replace function atelier.bootstrap_admin(account_id text)
+returns void language plpgsql security invoker set search_path=pg_catalog,atelier
+as $$
+declare
+  event_id text := 'e_' || gen_random_uuid()::text;
+  stamp text := to_char(now() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+begin
+  perform 1 from atelier.state for update;
+  if exists(select from atelier.accounts where d->>'role'='admin')
+     or exists(select from atelier.events where d->>'action'='bootstrap_admin') then
+    raise exception 'ADMIN_ALREADY_INITIALIZED';
+  end if;
+  update atelier.accounts set d=(d-'map') || jsonb_build_object(
+    'role','admin','admitted',true,'rev',(d->>'rev')::int+1,'decided',stamp
+  ) where id=account_id and d->>'provider' is not null
+    and not coalesce((d->>'suspended')::boolean,false);
+  if not found then raise exception 'ACTIVE_ACCOUNT_REQUIRED'; end if;
+  insert into atelier.events(id,d)
+  select event_id,jsonb_build_object(
+    'id',event_id,'rev',1,'time',stamp,'seq',count(*)+1,
+    'owner','database','target',account_id,'action','bootstrap_admin',
+    'reason','Initial administrator','public',false
+  ) from atelier.events;
+  update atelier.state set revision=revision+1;
+end $$;
+revoke all on function atelier.bootstrap_admin(text) from public;
 commit;

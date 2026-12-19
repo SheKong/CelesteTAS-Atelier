@@ -4,3 +4,13 @@ tests/
 examples/
 BENCHMARK.json
 *.log
+backups/
+*.dump
+*.backup
+*.pem
+*.key
+*.pfx
+*.local
+*.jsonl.gz
+.idea/
+.vscode/

@@ -124,6 +124,8 @@ export const label = (key: string) =>
       ANCHOR_REQUIRED: t('请选择访问与可写段', 'Select a visit and editable segment'),
       AUTH_REQUIRED: t('请先登录', 'Sign in first'),
       SCOPE_DENIED: t('没有操作权限', 'Permission denied'),
+      ACCOUNT_SUSPENDED: t('请先恢复此账户的权限', 'Resume the account before changing its role'),
+      bootstrap_admin: t('首次管理员授权', 'Initial administrator grant'),
       SELF_REVIEW: t('不能审核自己的投稿', 'Self-review is not allowed'),
       NOT_FOUND: t('未找到或尚未公开', 'Not found or not public'),
       RATE_LIMITED: t('请求过多，稍后重试', 'Rate limited'),

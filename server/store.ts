@@ -198,23 +198,6 @@ export class DB {
     return max - row.used
   }
 }
-export function catalogue(db: Store) {
-  for (const map of [
-    ...Array.from({ length: 8 }, (_, i) => ['A', 'B', 'C'].map((s) => `${i + 1}${s}`)).flat(),
-    '9',
-  ]) {
-    const id = map + '-main'
-    if (!db.find('projects', id))
-      db.put('projects', {
-        id,
-        map,
-        category: 'main',
-        ruleset: 'main-v1',
-        constraints: 'Standard chapter / main',
-        current_id: null,
-      })
-  }
-}
 export async function stats(c: PoolClient) {
   const sizes = (
     await c.query(

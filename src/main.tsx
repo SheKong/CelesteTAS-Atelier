@@ -451,7 +451,7 @@ function App() {
     }, 45000)
     return () => clearInterval(timer)
   }, [projects])
-  const staff = ['admin', 'moderator'].includes(user?.user.role)
+  const staff = !user?.user.suspended && ['admin', 'moderator'].includes(user?.user.role)
   const routes = [
     ['/', t('候选', 'Candidates')],
     ['/baselines', t('基线', 'Baselines')],
