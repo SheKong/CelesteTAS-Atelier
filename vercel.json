@@ -1,0 +1,24 @@
+{
+  "framework": "vite",
+  "rewrites": [
+    { "source": "/api/v1/:path*", "destination": "/api?__route=api/v1/:path*" },
+    { "source": "/api/auth/:path*", "destination": "/api?__route=api/auth/:path*" },
+    { "source": "/join.txt", "destination": "/api?__route=join.txt" },
+    { "source": "/join.zh.txt", "destination": "/api?__route=join.zh.txt" },
+    { "source": "/openapi.json", "destination": "/api?__route=openapi.json" },
+    { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        }
+      ]
+    }
+  ]
+}

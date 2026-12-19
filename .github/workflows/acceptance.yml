@@ -1,0 +1,21 @@
+name: Atelier acceptance
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  local:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npm run e2e
+      - run: npm run atelier -- demo-dry-run examples
+      - run: npm run bench
+        if: github.event_name == 'workflow_dispatch'
