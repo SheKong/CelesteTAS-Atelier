@@ -171,7 +171,7 @@ function Home() {
           {r.working > 0 && (
             <small className="working">
               <Users />
-              {t('接手中', 'Active')}
+              {t('有人在试', 'Active')}
             </small>
           )}
         </div>
@@ -205,7 +205,7 @@ function Home() {
         <h1>{t('候选仓库', 'Candidates')}</h1>
         <a className="btn primary" href="/submit">
           <Plus />
-          {t('提交候选', 'Submit candidate')}
+          {t('提交改法', 'Submit a variant')}
         </a>
       </div>
       <Handoff />
@@ -323,7 +323,7 @@ function Home() {
           {['working', 'has_attempts'].map((k) => (
             <select key={k} name={k} defaultValue={query.get(k) || ''}>
               <option value="">
-                {k === 'working' ? t('接手状态', 'Working') : t('尝试记录', 'Attempts')}
+                {k === 'working' ? t('是否有人在试', 'Working') : t('尝试记录', 'Attempts')}
               </option>
               <option value="true">{t('有', 'Yes')}</option>
               <option value="false">{t('无', 'No')}</option>
@@ -526,6 +526,25 @@ function App() {
     return () => clearInterval(timer)
   }, [projects])
   const staff = !user?.user.suspended && ['admin', 'moderator'].includes(user?.user.role)
+  // Change highlighter: admins only, and its code loads only once ticked.
+  const admin = !user?.user.suspended && user?.user.role === 'admin'
+  const [reviewing, setReviewing] = useState(localStorage.getItem('review') === '1')
+  useEffect(() => {
+    if (!admin || !reviewing) return
+    let stop = () => {}
+    let gone = false
+    void import('./review.js').then((m) => {
+      if (!gone)
+        stop = m.start(() => {
+          localStorage.setItem('review', '0')
+          setReviewing(false)
+        })
+    })
+    return () => {
+      gone = true
+      stop()
+    }
+  }, [admin, reviewing])
   const routes = [
     ['/', t('候选', 'Candidates')],
     ['/baselines', t('基线', 'Baselines')],
@@ -622,6 +641,19 @@ function App() {
         <a href="/rules">{t('使用规则与来源', 'Rules & attribution')}</a>
         <a href="/openapi.json">OpenAPI</a>
         <a href="/join.txt">join.txt</a>
+        {admin && (
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={reviewing}
+              onChange={() => {
+                localStorage.setItem('review', reviewing ? '0' : '1')
+                setReviewing(!reviewing)
+              }}
+            />
+            {t('高亮显示开发改动', 'Highlight dev changes')}
+          </label>
+        )}
         <span>CelesteTAS Atelier · v1</span>
       </footer>
       <dialog

@@ -1,12 +1,38 @@
 import EmbeddedPostgres from 'embedded-postgres'
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { DB, pool } from '../server/store.js'
 
 export async function migrate(db: DB) {
   await db.pool.query(readFileSync(new URL('../migrations/001.sql', import.meta.url), 'utf8'))
 }
+
+// postgres.exe refuses to run with administrator rights, and CI runners and the built-in
+// Administrator account run everything that way. pg_ctl drops those rights itself, so on
+// Windows the server is started and stopped through it instead of being spawned directly.
+async function viaPgCtl(databaseDir: string, port: number, persistent: boolean) {
+  const { pg_ctl } = (await import('@embedded-postgres/' + 'windows-x64')) as { pg_ctl: string }
+  const ctl = (...args: string[]) =>
+    spawnSync(pg_ctl, [...args, '-D', databaseDir], { stdio: 'ignore', windowsHide: true }).status
+  // A dev server that was killed leaves its cluster running: reuse it.
+  if (ctl('status') !== 0) {
+    const log = join(databaseDir, 'server.log')
+    if (ctl('start', '-w', '-t', '60', '-l', log, '-o', `-p ${port} -h 127.0.0.1`) !== 0)
+      throw Error(`PostgreSQL did not start; see ${log}`)
+  }
+  const stop = () => {
+    ctl('stop', '-m', 'fast', '-w')
+    if (!persistent) rmSync(databaseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+  process.once('exit', stop)
+  return () => {
+    process.off('exit', stop)
+    stop()
+  }
+}
+
 export async function local(port = 55671, persistent = false) {
   if (process.env.VERCEL || process.env.NODE_ENV === 'production')
     throw Error('Local fixtures are disabled in production')
@@ -28,17 +54,26 @@ export async function local(port = 55671, persistent = false) {
     onLog: () => {},
   })
   if (!existsSync(resolve(databaseDir, 'PG_VERSION'))) await pg.initialise()
-  await pg.start()
+  const stopWindows = process.platform === 'win32' ? await viaPgCtl(databaseDir, port, persistent) : null
+  if (!stopWindows) await pg.start()
   const url = `postgres://postgres:${password}@127.0.0.1:${port}/postgres`
   const db = new DB(pool(url))
   await migrate(db)
   return {
     db,
-    pg,
+    // On Windows `pg` did not start the cluster itself, so it would refuse to create databases.
+    pg: stopWindows
+      ? {
+          async createDatabase(name: string) {
+            await db.pool.query(`create database "${name.replaceAll('"', '""')}"`)
+          },
+        }
+      : pg,
     url,
     async stop() {
       await db.pool.end()
-      await pg.stop()
+      if (stopWindows) stopWindows()
+      else await pg.stop()
     },
   }
 }

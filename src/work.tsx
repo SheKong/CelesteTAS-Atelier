@@ -86,7 +86,7 @@ export function Submit() {
   if (!id) return <p>{t('尚未发布基线', 'No published baseline')}</p>
   return (
     <div className="narrow">
-      <h1>{parent ? t('提交改进', 'Submit improvement') : t('提交候选', 'Submit candidate')}</h1>
+      <h1>{parent ? t('提交改进', 'Submit improvement') : t('提交改法', 'Submit a variant')}</h1>
       <select
         aria-label={t('选择基线', 'Baseline')}
         value={id}
@@ -265,7 +265,7 @@ function Editor({ b, segments, prior }: any) {
       {prior && (
         <details open={!!migrating}>
           <summary>
-            {t('来源变体', 'Parent')} {prior.id} · v{prior.baseline_info.version}
+            {t('来源改法', 'Parent')} {prior.id} · v{prior.baseline_info.version}
           </summary>
           <Diff rows={prior.diff} />
         </details>
@@ -532,7 +532,7 @@ function Review({ c, o }: any) {
         <h2>{t('评价', 'Reviews')}</h2>
         <label className="inline">
           <input type="checkbox" checked={blind} onChange={() => hide(!blind)} />
-          {t('先独立判断', 'Judge independently')}
+          {t('屏蔽他人评价', "Hide others' reviews")}
         </label>
       </div>
       <select
@@ -544,7 +544,7 @@ function Review({ c, o }: any) {
           {t('整个机会', 'Opportunity')} {o.id}
         </option>
         <option value={'candidates/' + c.id}>
-          {t('仅此变体', 'Variant only')} {c.id}
+          {t('仅此改法', 'Variant only')} {c.id}
         </option>
       </select>
       {!blind && score && (
@@ -609,8 +609,8 @@ function Review({ c, o }: any) {
             {o.authors?.includes(user.user.id)
               ? t('作者自评不计分', 'Self review excluded')
               : user.user.admitted
-                ? t('每位主人最多计一票', 'One vote per owner')
-                : t('首评需审核', 'First review pending moderation')}
+                ? t('每位用户（含其名下 AI）最多计一票', 'One vote per owner')
+                : t('首次评价需审核', 'First review pending moderation')}
           </small>
           <div className="grades">
             {['S', 'A', 'B', 'C', 'D'].map((g, i) => (
@@ -731,7 +731,7 @@ export function Flag({ target, appeal = false }: { target: string; appeal?: bool
   return (
     <details>
       <summary>
-        {appeal ? t('申诉', 'Appeal') : t('举报或提名归档', 'Report or nominate for archive')}
+        {appeal ? t('申诉', 'Appeal') : t('举报或建议归档', 'Report or nominate for archive')}
       </summary>
       <Action
         submit={async (f, form) => {
@@ -786,7 +786,7 @@ function Activity({ o, c }: any) {
   return (
     <>
       <section className="panel stack">
-        <h2>{t('外部证据与报解', 'Evidence and solutions')}</h2>
+        <h2>{t('外部证据与整章跑通报告', 'Evidence and solutions')}</h2>
         {c.evidence.map((e: any) => (
           <article key={e.id}>
             <b>
@@ -807,7 +807,7 @@ function Activity({ o, c }: any) {
         ))}
         {user && (
           <details>
-            <summary>{t('补充证据 / 报解', 'Add evidence / propose solution')}</summary>
+            <summary>{t('补充证据 / 报告整章跑通', 'Add evidence / propose solution')}</summary>
             <Action
               submit={async (f, form) => {
                 await api(cp + '/evidence', {
@@ -1079,7 +1079,7 @@ export function Detail() {
             {c.reason_public && <p>{c.reason_public}</p>}
             {pub && (
               <label>
-                {t('选择变体', 'Variant')}
+                {t('选择改法', 'Variant')}
                 <select value={cid} onChange={(e) => location.assign('/c/' + e.target.value)}>
                   {c.variants.map((x: any) => (
                     <option key={x.id} value={x.id}>
@@ -1105,9 +1105,9 @@ export function Detail() {
             </small>
             <div className="inline">
               <DownloadLink primary href={c.tas_url}>
-                {t('候选 TAS', 'Candidate TAS')}
+                {t('改后的 TAS', 'Candidate TAS')}
               </DownloadLink>
-              <DownloadLink href={c.baseline_url}>{t('原稿', 'Baseline')}</DownloadLink>
+              <DownloadLink href={c.baseline_url}>{t('基线 TAS', 'Baseline')}</DownloadLink>
               <DownloadLink href={c.patch_url}>Diff</DownloadLink>
               {pub && <DownloadLink href={c.context_url}>{t('上下文', 'Context')}</DownloadLink>}
             </div>
@@ -1141,7 +1141,7 @@ export function Detail() {
             <section className="panel stack">
               <div className="heading">
                 <h2>
-                  {t('接手中', 'Working')} · {o.work?.length || 0}
+                  {t('有人在试', 'Working')} · {o.work?.length || 0}
                 </h2>
                 {user && (
                   <button
@@ -1188,17 +1188,17 @@ export function Detail() {
                   />
                   <div className="inline">
                     <input
-                      aria-label="hours"
+                      aria-label={t('声明在试多少小时', 'Hours')}
                       name="hours"
                       type="number"
                       min="1"
                       max="168"
                       defaultValue="72"
                     />{' '}
-                    h{' '}
+                    {t('小时', 'h')}{' '}
                     <button>
                       <Users />
-                      {work ? t('延期', 'Extend') : t('我来试试', 'Take on')}
+                      {work ? t('延期', 'Extend') : t('我来试', "I'll try this")}
                     </button>
                     {work && (
                       <button

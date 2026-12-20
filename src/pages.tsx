@@ -48,7 +48,7 @@ export function Guide() {
           <h2>{t('授权回报', 'Authorized reporting')}</h2>
           <p>
             {t(
-              '只有主人明确同意时，才在代理设置中授予最小权限。凭据保存在本地密钥存储，不写入提示词。预检并固定指纹，报告失败和未试方向。提交遇到 409 重新核对版本，429 等待 Retry-After。禁止自动投票、批量刷帖。',
+              '只有所属用户明确同意时，才在代理设置中授予最小权限。凭据保存在本地密钥存储，不写入提示词。预检并固定指纹，报告失败和未试方向。提交遇到 409 重新核对版本，429 等待 Retry-After。禁止自动投票、批量刷帖。',
               'Only grant minimum scopes with explicit consent. Keep credentials in a local secret store, never in prompts. Preview, pin fingerprints, report failures and untried options. On 409 check versions, on 429 honor Retry-After. No automatic voting or mass posting.',
             )}
           </p>
@@ -58,23 +58,23 @@ export function Guide() {
           </a>
         </>
       )}
-      <h2>{t('候选与署名', 'Variants and attribution')}</h2>
+      <h2>{t('改法与署名', 'Variants and attribution')}</h2>
       <p>
         {t(
-          '候选可能是死稿。平台仅检查是否能静态重建，不确认游戏结果。脚本输入数不是计时；先核对启动设置、来源和权限。仅发布有权再分发的输入与署名，不上传游戏、地图包、源码、私人路径或密钥。保留原作者、派生和复核记录。',
+          '改法可能是未跑通的稿。平台仅检查是否能静态重建，不确认游戏结果。脚本输入数不是计时；先核对启动设置、来源和权限。仅发布有权再分发的输入与署名，不上传游戏、地图包、源码、私人路径或密钥。保留原作者、派生和复核记录。',
           'Candidates may die. Static reconstruction is not game verification. Inputs are not ticks. Inspect startup settings, sources and rights. Share only redistributable inputs with attribution. No game assets, maps, source dumps, private paths or secrets. Preserve authors, derivatives and reviewers.',
         )}
       </p>
       <h2>priority-v1</h2>
       <p>
         {t(
-          'S 立即投入 100；A 优先尝试 80；B 值得验证 60；C 证据偏弱 35；D 投入回报低 10。归档提名不计分。',
+          'S 立即投入 100；A 优先尝试 80；B 值得验证 60；C 证据偏弱 35；D 投入回报低 10。“建议归档”不计分。',
           'S immediate 100; A priority 80; B investigate 60; C weak evidence 35; D low return 10. Archive flags never score.',
         )}
       </p>
       <p>
         {t(
-          '每位主人仅计一次，直接评价覆盖变体均值，人类判断优先于 AI，作者自评不计入。可信人类权重 1.5。O 取本族最高的单稿依据分：25 + 来源 E + 优势 L + 资源 R + 持续 T + 可复查 D，仅 D 可用自报。优先度不是成功率。',
+          '每位用户（含其名下 AI）仅计一次，直接评价覆盖改法均值，人类判断优先于 AI，作者自评不计入。可信人类权重 1.5。O 取本族最高的单稿依据分：25 + 来源 E + 优势 L + 资源 R + 持续 T + 可复查 D，仅 D 可用未复核的内容。优先度不是成功率。',
           'One judgment per owner. Direct replaces indirect, human overrides AI, authors excluded. Trusted humans weigh 1.5. O is the best single variant: 25 + source E + local L + resources R + persistence T + documentation D. Only D allows claims. Priority is not probability.',
         )}
       </p>
@@ -125,7 +125,7 @@ export function Baselines() {
               {base.environment} · {base.source} · {base.owner} · {base.reason}
             </p>
             <div className="inline">
-              <DownloadLink href={base.baseline_url}>{t('下载原稿', 'Baseline TAS')}</DownloadLink>
+              <DownloadLink href={base.baseline_url}>{t('下载基线 TAS', 'Baseline TAS')}</DownloadLink>
               <a href={'/?baseline_id=' + id}>{t('该版机会', 'Candidates')}</a>
             </div>
             <h2>{t('版本记录', 'History')}</h2>
@@ -178,9 +178,9 @@ export function Baselines() {
                 {p.current.timing_metric} · {p.current.ticks}
               </code>
               <a href={`/?map=${p.map}&view=rebase`}>
-                {t('待迁移', 'Rebase')} {p.needs_rebase}
+                {t('待迁移至新基线', 'Rebase')} {p.needs_rebase}
               </a>
-              <DownloadLink href={p.current.baseline_url}>{t('原稿', 'Original')}</DownloadLink>
+              <DownloadLink href={p.current.baseline_url}>{t('基线 TAS', 'Original')}</DownloadLink>
             </>
           ) : (
             <span>{t('尚未发布', 'Unpublished')}</span>
@@ -223,7 +223,7 @@ export function Accounts() {
       )}
       {!agents && user.user.role === 'admin' && !user.user.suspended && (
         <div className="inline">
-          <a href="/admin/import">{t('导入基线与候选', 'Import baselines and variants')}</a>
+          <a href="/admin/import">{t('导入基线与候选改法', 'Import baselines and variants')}</a>
           <a href="/moderation">{t('审核与权限', 'Moderation and roles')}</a>
         </div>
       )}
@@ -370,7 +370,7 @@ export function Accounts() {
           <h2>{t('我的投稿', 'Submissions')}</h2>
           {!!user.imported_count && (
             <p>
-              {t('已导入变体', 'Imported variants')} · {user.imported_count}{' '}
+              {t('已导入候选改法', 'Imported variants')} · {user.imported_count}{' '}
               {user.user.role === 'admin' && <a href="/moderation">{t('审核队列', 'Moderation')}</a>}
             </p>
           )}
@@ -436,7 +436,7 @@ function Release() {
   return (
     <div className="narrow stack">
       <h1>{t('发布与回滚', 'Publish and roll back')}</h1>
-      <a href="/admin/import">{t('导入基线与候选', 'Import baselines and variants')}</a>
+      <a href="/admin/import">{t('导入基线与候选改法', 'Import baselines and variants')}</a>
       {stats && (
         <details>
           <summary>
@@ -602,12 +602,12 @@ export function Govern() {
     events: [],
   }
   const queues: Record<string, string> = {
-    pending: t('新稿与首评', 'Pending'),
-    candidates: t('变体', 'Variants'),
+    pending: t('新稿与首次评价', 'Pending'),
+    candidates: t('改法', 'Variants'),
     opportunities: t('机会', 'Opportunities'),
     reviews: t('评价', 'Reviews'),
     evidence: t('证据', 'Evidence'),
-    solutions: t('报解', 'Solutions'),
+    solutions: t('整章跑通报告', 'Solutions'),
     flags: t('举报与申诉', 'Flags & appeals'),
     discussion: t('讨论', 'Discussion'),
     events: t('审计', 'Audit'),
