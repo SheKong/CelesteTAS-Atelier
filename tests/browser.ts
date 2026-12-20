@@ -279,6 +279,15 @@ try {
   await check(p, 'moderation-en-360')
   await p.getByLabel('Highlight dev changes').check()
   await p.locator('#atelier-review').waitFor({ state: 'attached' })
+  // With a base commit to compare with (not in a shallow clone), the whole old page can be shown.
+  const flip = p.locator('#atelier-review button.flip')
+  if (await flip.count()) {
+    await flip.click()
+    await p.frameLocator('#atelier-review iframe').locator('main article').first().waitFor({ timeout: 60000 })
+    assert.equal(await p.frameLocator('#atelier-review iframe').locator('#atelier-review').count(), 0)
+    await flip.click()
+    await p.locator('#atelier-review iframe').waitFor({ state: 'detached' })
+  }
   await p.getByLabel('Highlight dev changes').uncheck()
   await p.locator('#atelier-review').waitFor({ state: 'detached' })
   await p.locator('main article input[name=reason]').first().focus()

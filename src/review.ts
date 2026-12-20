@@ -3,6 +3,8 @@
 // scripts/review.ts computes the data in dev or at build time.
 // React-managed nodes keep their structure: text is marked with the CSS Custom Highlight API,
 // and controls only receive a data attribute.
+// On the dev server a button also swaps in the whole page as the base commit rendered it, so that
+// layout changes and removed elements can be compared too.
 import data from 'virtual:atelier-changes'
 import type { Entry, Part } from '../scripts/review.js'
 import { t, zh } from './shared.js'
@@ -94,11 +96,13 @@ export function start(off: () => void) {
   .list { position: fixed; right: 12px; bottom: 52px; z-index: 2147483647; width: min(520px, 92vw); max-height: 60vh; overflow: auto;
     background: #fff; border: 1px solid #b45309; border-radius: 10px; box-shadow: 0 4px 16px #0004; padding: 8px 12px }
   .list p { margin: 6px 0 } .list del { color: #b91c1c } .list ins { color: #166534; text-decoration: none } .list small { opacity: .6 }
+  .before { position: fixed; inset: 0; z-index: 2147483646; width: 100%; height: 100%; border: 0; background: #fff }
+  .old { background: #1c1917; color: #fafaf9 } .old b { color: #fcd34d } .old .hits { display: none }
 </style>
 <div class="list" hidden></div>
 <div class="bar"><b>${t('开发改动', 'Dev changes')}</b><span class="count"></span>
-<button class="prev" title="${t('上一处', 'Previous')}">‹</button><button class="next" title="${t('下一处', 'Next')}">›</button>
-<button class="all">${t('清单', 'List')}</button><button class="off" title="${t('关闭高亮', 'Turn off')}">✕</button></div>
+<span class="hits"><button class="prev" title="${t('上一处', 'Previous')}">‹</button> <button class="next" title="${t('下一处', 'Next')}">›</button>
+<button class="all">${t('清单', 'List')}</button></span>${data.before ? '<button class="flip"></button>' : ''}<button class="off" title="${t('关闭高亮', 'Turn off')}">✕</button></div>
 <div class="tip" hidden></div>`
   const $ = (s: string) => root.querySelector<HTMLElement>(s)!
   const sheet = new CSSStyleSheet()
@@ -149,13 +153,62 @@ export function start(off: () => void) {
     if ('highlights' in CSS)
       CSS.highlights.set(NAME, new Highlight(...next.flatMap((h) => (h.range ? [h.range] : []))))
     hits = next
-    $('.count').textContent = !data.base
-      ? t(' · 取不到可对比的基准提交', ' · no base commit to compare with')
-      : t(` · 本页 ${hits.length} 处 · 基准 ${data.base}`, ` · ${hits.length} here · base ${data.base}`) +
-        ('highlights' in CSS
-          ? ''
-          : t(' · 此浏览器不支持文字高亮，悬停仍可用', ' · no text highlight in this browser'))
+    status()
     if (!$('.list').hidden) list()
+  }
+
+  // The same address as the base commit rendered it, in a frame over the current page.
+  let old: HTMLIFrameElement | null = null
+  let ready = false
+  function status() {
+    $('.bar').classList.toggle('old', !!old)
+    if (data.before)
+      $('.flip').textContent = old ? t('回到改动后', 'Back to after') : t('看改动前', 'Show before')
+    $('.count').textContent = old
+      ? ready
+        ? t(` · 正在看改动前 · 基准 ${data.base}`, ` · showing before · base ${data.base}`)
+        : t(
+            ' · 正在准备改动前的页面，第一次要等几秒',
+            ' · preparing the page before; the first time takes a few seconds',
+          )
+      : !data.base
+        ? t(' · 取不到可对比的基准提交', ' · no base commit to compare with')
+        : t(` · 本页 ${hits.length} 处 · 基准 ${data.base}`, ` · ${hits.length} here · base ${data.base}`) +
+          ('highlights' in CSS
+            ? ''
+            : t(' · 此浏览器不支持文字高亮，悬停仍可用', ' · no text highlight in this browser'))
+  }
+  function flip() {
+    const y = old ? old.contentWindow?.scrollY : scrollY
+    if (old) {
+      old.remove()
+      old = null
+      if (y !== undefined) scrollTo(0, y)
+      return status()
+    }
+    const frame = document.createElement('iframe')
+    frame.className = 'before'
+    frame.title = t('改动前的页面', 'The page before the changes')
+    frame.src = location.href
+    // Keep the scroll position once the old page has loaded its data and grown tall enough.
+    frame.onload = () => {
+      ready = true
+      status()
+      let tries = 30
+      const settle = () => {
+        const page = frame.contentDocument?.documentElement
+        if (old !== frame || !page) return
+        if (page.scrollHeight >= y! + innerHeight || !--tries) frame.contentWindow!.scrollTo(0, y!)
+        else setTimeout(settle, 100)
+      }
+      settle()
+    }
+    ready = false
+    old = frame
+    $('.list').hidden = true
+    show(undefined, 0, 0)
+    root.prepend(frame)
+    status()
   }
 
   const describe = (h: Hit) =>
@@ -220,6 +273,7 @@ export function start(off: () => void) {
   $('.prev').onclick = () => jump(-1)
   $('.next').onclick = () => jump(1)
   $('.off').onclick = off
+  if (data.before) $('.flip').onclick = flip
   $('.all').onclick = () => {
     $('.list').hidden = !$('.list').hidden
     list()
