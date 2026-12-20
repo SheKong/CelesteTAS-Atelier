@@ -17,6 +17,8 @@ import {
   CopyButton,
   DownloadLink,
   message,
+  clock,
+  actor,
 } from './shared.js'
 import { advantages, tags, sources, ranges, outcomes } from './vocab.js'
 
@@ -279,13 +281,13 @@ function Editor({ b, segments, prior }: any) {
         </div>
       )}
       <label>
-        {t('已有机会 ID（新机会留空）', 'Opportunity ID (blank for new)')}
+        {t('已有候选 ID（新候选留空）', 'Opportunity ID (blank for new)')}
         <input {...input('opportunity_id')} readOnly={!!prior} />
       </label>
       {!draft.opportunity_id && (
         <>
           <label>
-            {t('新机会标题', 'New opportunity title')}
+            {t('新候选标题', 'New opportunity title')}
             <input required {...input('title')} />
           </label>
           <div className="inline">{multi('tags', tags)}</div>
@@ -541,7 +543,7 @@ function Review({ c, o }: any) {
         onChange={(e) => setTarget(e.target.value)}
       >
         <option value={'opportunities/' + o.id}>
-          {t('整个机会', 'Opportunity')} {o.id}
+          {t('整个候选', 'Opportunity')} {o.id}
         </option>
         <option value={'candidates/' + c.id}>
           {t('仅此改法', 'Variant only')} {c.id}
@@ -550,10 +552,12 @@ function Review({ c, o }: any) {
       {!blind && score && (
         <>
           <div className="inline">
+            <small>{t('优先度', 'Priority')}</small>
             <strong className="big">{score.P.toFixed(2)}</strong>
-            <code>
-              O {score.O} · H {score.H.toFixed(2)} · A {score.A.toFixed(2)}
-            </code>
+            <small>
+              {t('客观分', 'Objective')} {score.O} · {t('人类评分', 'Human')} {score.H.toFixed(2)} ·{' '}
+              {t('AI 评分', 'AI')} {score.A.toFixed(2)}
+            </small>
           </div>
           <div className="split">
             {['human', 'ai'].map((k) => (
@@ -568,17 +572,31 @@ function Review({ c, o }: any) {
           </div>
           <details>
             <summary>{t('为什么排在这里', 'Ranking details')}</summary>
-            <p>priority-v1 · 45% O + 45% H + 10% A</p>
-            <code>
-              {Object.entries(score.objective)
-                .map(([k, n]) => `${k}: ${n ?? '?'}`)
-                .join(' · ')}
-            </code>
+            <p>
+              {t(
+                '优先度 = 45% 客观分 + 45% 人类评分 + 10% AI 评分。没人评价时，人类评分和 AI 评分都按 50 算。',
+                'Priority = 45% objective + 45% human + 10% AI. With no reviews, human and AI both count as 50.',
+              )}
+            </p>
+            <p>
+              {t('客观分', 'Objective')} {score.objective.O} = {t('底分', 'base')} 25 +{' '}
+              {t('来源可信度', 'source')} {score.objective.E} + {t('局部优势', 'local advantage')}{' '}
+              {score.objective.L} + {t('后续能力', 'resources')} {score.objective.R} +{' '}
+              {t('持续性', 'persistence')} {score.objective.T} + {t('可复查性', 'documentation')}{' '}
+              {score.objective.D}
+              {score.objective.evidence_id &&
+                t(
+                  `（依据证据 ${score.objective.evidence_id}）`,
+                  ` (from evidence ${score.objective.evidence_id})`,
+                )}
+            </p>
             <p>
               {t('直接 / 间接 / 未计入', 'Direct / indirect / excluded')} {score.counts.direct} /{' '}
               {score.counts.indirect} / {score.counts.excluded}
             </p>
-            <a href="/rules">{t('评分准则', 'Scoring rules')}</a>
+            <a href="/rules">
+              {t('评分准则', 'Scoring rules')} · {score.score_version}
+            </a>
           </details>
         </>
       )}
@@ -614,15 +632,20 @@ function Review({ c, o }: any) {
           </small>
           <div className="grades">
             {['S', 'A', 'B', 'C', 'D'].map((g, i) => (
-              <label
-                key={g}
-                title={t(
-                  ['立即投入', '优先尝试', '值得验证', '证据偏弱', '回报很低'][i],
-                  ['Immediate', 'Prioritize', 'Investigate', 'Weak evidence', 'Low return'][i],
-                )}
-              >
+              <label key={g}>
                 <input type="radio" name="grade" required defaultChecked={active?.grade === g} value={g} />
                 {g}
+                <small>
+                  {
+                    [
+                      t('立即投入', 'Immediate'),
+                      t('优先尝试', 'Prioritize'),
+                      t('值得验证', 'Investigate'),
+                      t('证据偏弱', 'Weak evidence'),
+                      t('回报很低', 'Low return'),
+                    ][i]
+                  }
+                </small>
               </label>
             ))}
           </div>
@@ -726,12 +749,13 @@ function Reply({ o, target, reply_to }: any) {
     </details>
   ) : null
 }
-export function Flag({ target, appeal = false }: { target: string; appeal?: boolean }) {
+export function Flag({ target, appeal = false, what }: { target: string; appeal?: boolean; what?: string }) {
   const { notify } = useApp()
   return (
     <details>
       <summary>
         {appeal ? t('申诉', 'Appeal') : t('举报或建议归档', 'Report or nominate for archive')}
+        {what && t('：', ': ') + what}
       </summary>
       <Action
         submit={async (f, form) => {
@@ -796,7 +820,9 @@ function Activity({ o, c }: any) {
               {e.name} {e.reviewer} · {e.id}
             </small>
             <p>
-              {e.conclusion} {e.ticks} {e.reason_public}
+              {e.conclusion}
+              {e.ticks != null && ' · ' + clock(e.timing_metric || b.timing_metric, e.ticks)}{' '}
+              {e.reason_public}
             </p>
             {e.url && (
               <a rel="noreferrer" target="_blank" href={e.url}>
@@ -843,11 +869,12 @@ function Activity({ o, c }: any) {
               <input name="url" type="url" placeholder="https://" />
               {solution && (
                 <>
-                  <code>
-                    {c.project_info.ruleset} · {b.timing_metric}
-                  </code>
+                  <small>
+                    {t('规则', 'Ruleset')} {c.project_info.ruleset} · {t('基线', 'Baseline')}{' '}
+                    {clock(b.timing_metric, b.ticks)}
+                  </small>
                   <label>
-                    {t('实测时钟', 'Ticks')}
+                    {t('实测时钟（帧）', 'Ticks (frames)')}
                     <input required type="number" name="ticks" />
                   </label>
                   <label>
@@ -928,7 +955,11 @@ function Activity({ o, c }: any) {
               <textarea name="finding" required placeholder={t('结果与断点', 'Finding and failure')} />
               <input name="not_tried" placeholder={t('未试方向', 'Untried')} />
               <input name="evidence_id" placeholder={t('关联证据 ID', 'Evidence ID')} />
-              <input type="number" name="result_ticks" placeholder={t('整章结果时钟', 'Chapter ticks')} />
+              <input
+                type="number"
+                name="result_ticks"
+                placeholder={t('整章结果时钟（帧）', 'Chapter ticks (frames)')}
+              />
               <button>{t('提交尝试', 'Submit attempt')}</button>
             </Action>
           </details>
@@ -1019,9 +1050,7 @@ export function Detail() {
         <a href={'/baselines/' + b.id}>
           {p.map} / {p.category} · v{b.version} · {b.sha256.slice(0, 8)}
         </a>
-        <code>
-          {b.timing_metric} {b.ticks}
-        </code>
+        <small>{clock(b.timing_metric, b.ticks)}</small>
       </div>
       {c.applicability !== 'current' && (
         <p className="notice">
@@ -1050,14 +1079,17 @@ export function Detail() {
         </div>
       </div>
       <div className="inline">
-        <a href={'/o/' + o.id}>{o.id}</a>
-        <code>
-          {cid} · {c.ranges.map((r: any) => r.room + ' / ' + r.visit_id).join(', ')}
-        </code>
         <span className="tag">{label(pub ? o.status : c.visibility)}</span>
         <span>
-          {c.name} · {c.actor_type} {c.assisted ? 'AI+' : ''}
+          {c.name} · {actor(c.actor_type, c.assisted)}
         </span>
+        <span title={t('房间 / 第几次访问', 'Room / visit')}>
+          {t('位置', 'Where')} {c.ranges.map((r: any) => r.room + ' / ' + r.visit_id).join(t('、', ', '))}
+        </span>
+        <small>
+          {t('候选编号', 'Opportunity')} <a href={'/o/' + o.id}>{o.id}</a> · {t('改法编号', 'Variant')}{' '}
+          <code>{cid}</code>
+        </small>
         {c.parent && (
           <a href={'/c/' + c.parent}>
             <GitBranch />
@@ -1083,7 +1115,8 @@ export function Detail() {
                 <select value={cid} onChange={(e) => location.assign('/c/' + e.target.value)}>
                   {c.variants.map((x: any) => (
                     <option key={x.id} value={x.id}>
-                      v{x.version} · {x.id} · {x.name} · {label(x.source)} · {x.score.P}
+                      v{x.version} · {x.name} · {label(x.source)} · {t('优先度', 'priority')} {x.score.P} ·{' '}
+                      {x.id}
                     </option>
                   ))}
                 </select>
@@ -1100,8 +1133,10 @@ export function Detail() {
               </p>
             )}
             <small>
-              {t('后文沿用基线，未验证，可能死亡', 'Unverified baseline tail. May die.')} · tested_until:{' '}
-              {c.tested_until || '?'} · <a href="/rules">{t('使用规则', 'Rules')}</a>
+              {t('后文沿用基线，未验证，可能死亡', 'Unverified baseline tail. May die.')} ·{' '}
+              {t('已测试至', 'Tested until')}
+              {t('：', ': ')}
+              {c.tested_until || t('未填', 'not stated')} · <a href="/rules">{t('使用规则', 'Rules')}</a>
             </small>
             <div className="inline">
               <DownloadLink primary href={c.tas_url}>
@@ -1111,7 +1146,10 @@ export function Detail() {
               <DownloadLink href={c.patch_url}>Diff</DownloadLink>
               {pub && <DownloadLink href={c.context_url}>{t('上下文', 'Context')}</DownloadLink>}
             </div>
-            <code>SHA-256 {c.result_sha256}</code>
+            <small>
+              {t('改后文件的指纹', 'Result fingerprint')} <code>SHA-256 {c.result_sha256}</code>{' '}
+              <CopyButton value={c.result_sha256} />
+            </small>
             {pub && (
               <a href={'/submit?parent=' + cid + '&baseline_id=' + p.current_id}>
                 <GitBranch />
@@ -1223,8 +1261,8 @@ export function Detail() {
           {pub && <Review c={c} o={o} />}
           {user && (
             <div className="stack panel">
-              {pub && <Flag target={o.id} />}
-              <Flag target={cid} appeal={!pub} />
+              {pub && <Flag target={o.id} what={t('整个候选', 'whole opportunity')} />}
+              <Flag target={cid} appeal={!pub} what={pub ? t('仅此改法', 'this variant') : undefined} />
             </div>
           )}
         </div>

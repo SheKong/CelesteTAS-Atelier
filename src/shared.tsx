@@ -76,6 +76,9 @@ export const label = (key: string) =>
       archive: t('归档', 'Archive'),
       report: t('举报', 'Report'),
       appeal: t('申诉', 'Appeal'),
+      publish: t('发布', 'Publish'),
+      rollback: t('回滚', 'Rollback'),
+      adopt: t('采纳', 'Adopt'),
       merge: t('合并', 'Merge'),
       split: t('拆回', 'Split'),
       represent: t('指定代表', 'Set representative'),
@@ -380,6 +383,34 @@ export const date = (x: string) =>
     minute: '2-digit',
     hour12: false,
   })
+// Timing is stored in frames; the in-game clock advances 17 ms per frame.
+export const clock = (metric: string, frames: number) => {
+  const name =
+    metric === 'chapter_time'
+      ? t('章节计时', 'Chapter time')
+      : metric === 'file_time'
+        ? t('存档计时', 'File time')
+        : t('其他计时', 'Other timing')
+  if (metric !== 'chapter_time' && metric !== 'file_time') return `${name} ${frames} ${t('帧', 'f')}`
+  const ms = frames * 17
+  const two = (n: number) => String(n).padStart(2, '0')
+  const s = `${two(Math.floor(ms / 1000) % 60)}.${String(ms % 1000).padStart(3, '0')}`
+  const m = Math.floor(ms / 60000)
+  const time = m >= 60 ? `${Math.floor(m / 60)}:${two(m % 60)}:${s}` : `${m}:${s}`
+  return `${name} ${time}${t('（', ' (')}${frames} ${t('帧）', 'f)')}`
+}
+export const actor = (type: string, assisted = false) =>
+  (type === 'human' ? t('人类', 'Human') : type === 'tool' ? t('工具', 'Tool') : 'AI') +
+  (assisted ? t(' · AI 辅助', ' · AI-assisted') : '')
+export const scope = (key: string) =>
+  (
+    ({
+      'candidate:write': t('提交改法', 'Submit variants'),
+      'review:write': t('评价', 'Review'),
+      'attempt:write': t('报告尝试和证据、声明在试', 'Report attempts, evidence and work'),
+      'discussion:write': t('参与讨论', 'Join discussion'),
+    }) as Record<string, string>
+  )[key] || key
 export const prompt = (origin: string, scope = '') =>
   t(
     `请先阅读 ${origin}/join.txt，然后从 CelesteTAS Atelier 的现行基线中挑一个值得尝试的候选，说明局部优势、已知失败和下一步，给我基线 TAS 及改后的 TAS 的下载链接。只读，不要代我发布。`,

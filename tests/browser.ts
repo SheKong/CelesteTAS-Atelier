@@ -153,7 +153,7 @@ try {
   await p.locator('input[name=start]').fill('2')
   await p.locator('input[name=delete]').fill('0')
   await p.locator('textarea[name=keys]').fill('4,J')
-  await p.getByLabel('新机会标题').fill('首次抓角失败后的调整')
+  await p.getByLabel('新候选标题').fill('首次抓角失败后的调整')
   await p.getByLabel('路线', { exact: true }).check()
   await p.locator('textarea[name=advantage]').fill('改变起跳时机后可能带来额外横速。')
   await p.locator('textarea[name=blocker]').fill('仍然会在抓角时死亡，后文尚未验证。')

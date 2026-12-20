@@ -208,6 +208,13 @@ function Home() {
           {t('提交改法', 'Submit a variant')}
         </a>
       </div>
+      <p className="lead">
+        {t(
+          '这里收集蔚蓝 TAS 里可能还能省帧的地方。每一行是一个候选：某个房间里的一个思路，附带改好的 TAS、和基线的差异，以及别人试过的结果。挑一个下载去试，再把结果报告回来；有自己的改法，就点“提交改法”。',
+          'Places where the Celeste TAS might still save frames. Each row is one opportunity: an idea in one room, with a modified TAS, its diff against the baseline and what others have tried. Download one, try it and report back, or submit a variant of your own.',
+        )}{' '}
+        <a href="/rules">{t('规则与评分说明', 'Rules and scoring')}</a>
+      </p>
       <Handoff />
       <nav className="tabs">
         {tabs.map((v: string, i: number) => {
@@ -364,7 +371,7 @@ function Home() {
             <ArrowDown />
           </a>
           <span>{t('地图 / 房间', 'Map / Room')}</span>
-          <span>{t('机会与当前阻碍', 'Opportunity and blocker')}</span>
+          <span>{t('候选与当前阻碍', 'Opportunity and blocker')}</span>
           <span>{t('证据', 'Evidence')}</span>
           <span>{t('人类 / AI', 'Human / AI')}</span>
           <a href={link({ sort: 'attempts_asc' })}>
