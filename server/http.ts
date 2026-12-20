@@ -26,6 +26,16 @@ function authenticate(db: Store, ctx: Context): Actor | undefined {
   check(!agent?.revoked && (!agent || agent.owner === token.owner), 'TOKEN_REVOKED', 401)
   return { user: db.get('accounts', token.owner), token, agent }
 }
+// A readable marker beside the HttpOnly session cookie. It holds no secret and grants nothing: the
+// page reads it to decide whether to ask for /me at all, so signed-out visitors no longer get a 401.
+function markSignedIn(ctx: Context) {
+  setCookie(ctx, 'atelier_signed', '1', {
+    secure: ctx.req.url.startsWith('https:') || !!process.env.VERCEL,
+    sameSite: 'Lax',
+    path: '/',
+    maxAge: 604800,
+  })
+}
 function issueSession(db: Store, ctx: Context, userId: string, method: 'demo' | 'discord' | 'password') {
   const secret = randomBytes(32).toString('base64url')
   db.put('tokens', {
@@ -41,6 +51,7 @@ function issueSession(db: Store, ctx: Context, userId: string, method: 'demo' | 
     path: '/',
     maxAge: 604800,
   })
+  markSignedIn(ctx)
 }
 function source(c: Context) {
   return process.env.VERCEL
@@ -161,6 +172,7 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
       if (a?.token && !a.agent) d.put('tokens', { ...a.token, revoked: now() })
     })
     deleteCookie(c, 'atelier', { path: '/' })
+    deleteCookie(c, 'atelier_signed', { path: '/' })
     return c.json({ ok: true })
   })
   const oauth = discordOAuth(origin, demo)
@@ -293,6 +305,8 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
       !path.endsWith('/context')
     )
       await db.quota(readerId ? 'user:' + readerId : ip, 'read', readerId ? 300 : 120)
+    // Sessions issued before the marker existed get it with their next reply.
+    if (readerId && !req.header('authorization') && !getCookie(c, 'atelier_signed')) markSignedIn(c)
     const body = result.body
     if (result.status === 204) return c.body(null, 204)
     if (body instanceof FileResult) {

@@ -42,6 +42,8 @@ try {
       const p = await browser.newPage({ locale, viewport: { width, height } })
       p.setDefaultTimeout(6000)
       p.on('pageerror', (e) => errors.push(e.message))
+      // A signed-out visitor must not trigger a 401 on any page of this journey.
+      p.on('response', (r) => r.status() === 401 && errors.push('401 ' + r.url()))
       await p.goto(origin)
       await p.locator('.subject a').first().waitFor()
       assert.ok((await p.locator('.subject').first().boundingBox())!.y < height)
@@ -153,7 +155,7 @@ try {
   await p.locator('input[name=start]').fill('2')
   await p.locator('input[name=delete]').fill('0')
   await p.locator('textarea[name=keys]').fill('4,J')
-  await p.getByLabel('新机会标题').fill('首次抓角失败后的调整')
+  await p.getByLabel('新候选标题').fill('首次抓角失败后的调整')
   await p.getByLabel('路线', { exact: true }).check()
   await p.locator('textarea[name=advantage]').fill('改变起跳时机后可能带来额外横速。')
   await p.locator('textarea[name=blocker]').fill('仍然会在抓角时死亡，后文尚未验证。')
@@ -277,6 +279,15 @@ try {
   await check(p, 'moderation-en-360')
   await p.getByLabel('Highlight dev changes').check()
   await p.locator('#atelier-review').waitFor({ state: 'attached' })
+  // With a base commit to compare with (not in a shallow clone), the whole old page can be shown.
+  const flip = p.locator('#atelier-review button.flip')
+  if (await flip.count()) {
+    await flip.click()
+    await p.frameLocator('#atelier-review iframe').locator('main article').first().waitFor({ timeout: 60000 })
+    assert.equal(await p.frameLocator('#atelier-review iframe').locator('#atelier-review').count(), 0)
+    await flip.click()
+    await p.locator('#atelier-review iframe').waitFor({ state: 'detached' })
+  }
   await p.getByLabel('Highlight dev changes').uncheck()
   await p.locator('#atelier-review').waitFor({ state: 'detached' })
   await p.locator('main article input[name=reason]').first().focus()

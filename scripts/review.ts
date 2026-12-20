@@ -6,9 +6,11 @@
 //   2. the fork point from origin/main (or main);
 //   3. on main itself with a clean tree: the parent commit, i.e. what the latest merge changed.
 // Without a usable base (no git, shallow clone) the table is empty; dev and build are unaffected.
+// The dev server can also show whole pages as they were at the base commit: before() builds that
+// version once, and a frame opened by src/review.ts receives it instead of the current page.
 import { execFileSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, extname, join, resolve, sep } from 'node:path'
 import ts from 'typescript'
 import type { Plugin } from 'vite'
 
@@ -25,10 +27,15 @@ export type Data = {
   base: string
   entries: Entry[]
   removed: { file: string; line: number; zh: string; en: string }[]
+  /** Whether whole pages of the base commit can be shown (dev server with a usable base). */
+  before?: boolean
 }
 export type Call = { line: number; zh: Part[]; en: Part[]; key: string }
 
 const SELF = 'src/review.ts'
+const VIRTUAL = 'virtual:atelier-changes'
+const BEFORE = '/__before/'
+const EMPTY: Data = { base: '', entries: [], removed: [] }
 const git = (root: string, ...args: string[]) =>
   execFileSync('git', ['-C', root, ...args], {
     encoding: 'utf8',
@@ -36,7 +43,7 @@ const git = (root: string, ...args: string[]) =>
     maxBuffer: 1 << 26,
   })
 
-function pickBase(root: string) {
+export function pickBase(root: string) {
   if (process.env.REVIEW_BASE) return git(root, 'rev-parse', process.env.REVIEW_BASE).trim()
   const head = git(root, 'rev-parse', 'HEAD').trim()
   const dirty = git(root, 'status', '--porcelain', '--', 'src').trim() !== ''
@@ -163,20 +170,93 @@ export function diff(root: string): Data {
   return { base: base.slice(0, 7), entries, removed }
 }
 
+// The interface as it was at `base`, built once into the git-ignored .local folder: from there its
+// imports still resolve against node_modules and its own tsconfig.json applies.
+// Assets live under /__before/; the old highlighter is left out.
+const builds = new Map<string, Promise<string>>()
+export function before(root: string, base: string): Promise<string> {
+  const dir = join(root, '.local', 'review-before', base)
+  const out = join(dir, 'dist')
+  let job = builds.get(dir)
+  if (!job) {
+    job = (async () => {
+      if (existsSync(join(out, 'index.html'))) return out
+      rmSync(dir, { recursive: true, force: true })
+      const files = git(
+        root,
+        'ls-tree',
+        '-r',
+        '--name-only',
+        '-z',
+        base,
+        '--',
+        'index.html',
+        'tsconfig.json',
+        'src',
+        'public',
+      )
+      for (const file of files.split('\0').filter(Boolean)) {
+        mkdirSync(dirname(join(dir, file)), { recursive: true })
+        writeFileSync(
+          join(dir, file),
+          execFileSync('git', ['-C', root, 'show', `${base}:${file}`], {
+            stdio: ['ignore', 'pipe', 'ignore'],
+            maxBuffer: 1 << 26,
+          }),
+        )
+      }
+      // Paths differ in spelling across platforms, so the old highlighter is replaced on disk
+      // rather than intercepted by name.
+      if (existsSync(join(dir, SELF))) writeFileSync(join(dir, SELF), 'export const start = () => () => {}')
+      const { build } = await import('vite')
+      await build({
+        root: dir,
+        base: BEFORE,
+        configFile: false,
+        logLevel: 'silent',
+        build: { outDir: out, emptyOutDir: true },
+        plugins: [
+          {
+            name: 'atelier-review-before',
+            resolveId: (source) => (source === VIRTUAL ? '\0' + VIRTUAL : undefined),
+            load: (key) => (key === '\0' + VIRTUAL ? `export default ${JSON.stringify(EMPTY)}` : undefined),
+          },
+        ],
+      })
+      return out
+    })()
+    builds.set(dir, job)
+    job.catch(() => builds.delete(dir))
+  }
+  return job
+}
+
+const TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+}
+
 export function review(): Plugin {
-  const id = 'virtual:atelier-changes'
   let root = process.cwd()
+  let serving = false
   return {
     name: 'atelier-review',
     configResolved(config) {
       root = config.root
+      serving = config.command === 'serve'
     },
-    resolveId: (source) => (source === id ? '\0' + id : undefined),
+    resolveId: (source) => (source === VIRTUAL ? '\0' + VIRTUAL : undefined),
     load(key) {
-      if (key !== '\0' + id) return
-      let data: Data = { base: '', entries: [], removed: [] }
+      if (key !== '\0' + VIRTUAL) return
+      let data = EMPTY
       try {
-        data = diff(root)
+        data = { ...diff(root), before: serving }
       } catch {
         // No usable base: keep the empty table.
       }
@@ -184,8 +264,37 @@ export function review(): Plugin {
     },
     // In dev, recompute after any source change.
     handleHotUpdate({ file, server }) {
-      const module = server.moduleGraph.getModuleById('\0' + id)
+      const module = server.moduleGraph.getModuleById('\0' + VIRTUAL)
       if (module && file.replaceAll('\\', '/').includes('/src/')) server.moduleGraph.invalidateModule(module)
+    },
+    // A page opened in a frame is the highlighter's "before" view: answer with the base commit's build.
+    // Nothing else in the interface uses frames; API and file requests pass through untouched.
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const url = (req.url || '').split('?')[0]
+        const asset = url.startsWith(BEFORE)
+        const page =
+          req.headers['sec-fetch-dest'] === 'iframe' &&
+          !/^\/(api\/|join(\.zh)?\.txt$|openapi\.json$)/.test(url)
+        if (!asset && !page) return next()
+        try {
+          const out = await before(root, pickBase(root))
+          const file = asset
+            ? resolve(out, decodeURIComponent(url.slice(BEFORE.length)))
+            : join(out, 'index.html')
+          if (!file.startsWith(out + sep) || !existsSync(file)) {
+            res.statusCode = 404
+            return res.end()
+          }
+          res.setHeader('Content-Type', TYPES[extname(file)] || 'application/octet-stream')
+          res.setHeader('Cache-Control', 'no-store')
+          res.end(readFileSync(file))
+        } catch (e) {
+          res.statusCode = 500
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+          res.end('The base version could not be built.\n' + String(e))
+        }
+      })
     },
   }
 }

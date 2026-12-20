@@ -28,6 +28,25 @@ test('HTTP + PostgreSQL', async (t) => {
     assert.equal(response.status, 200)
     cookies[id] = response.headers.get('set-cookie')!.split(';')[0]
   }
+  {
+    // The signed-in marker: readable by the page, no secret, and in step with the session cookie.
+    const marker = (h: Headers) => h.getSetCookie().find((x) => x.startsWith('atelier_signed='))
+    const get = (cookie = '') => app.request('/api/v1/projects?limit=1', { headers: { cookie } })
+    const post = (path: string, cookie = '') =>
+      app.request('/api/auth/' + path, {
+        method: 'POST',
+        body: JSON.stringify({ id: users[0] }),
+        headers: { 'content-type': 'application/json', origin, cookie },
+      })
+    const fresh = await post('local')
+    const session = fresh.headers.get('set-cookie')!.split(';')[0]
+    assert.match(marker(fresh.headers)!, /^atelier_signed=1; Max-Age=604800; Path=\/; SameSite=Lax$/)
+    assert.equal(marker((await get()).headers), undefined)
+    assert.ok(marker((await get(session)).headers), 'a session without the marker receives it')
+    assert.equal(marker((await get(session + '; atelier_signed=1')).headers), undefined)
+    assert.match(marker((await post('logout', session)).headers)!, /^atelier_signed=; Max-Age=0; Path=\/$/)
+    assert.equal(marker((await get(session)).headers), undefined, 'a revoked session gets no marker')
+  }
   const call = async (
     path: string,
     user = '',
