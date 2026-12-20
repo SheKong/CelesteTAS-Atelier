@@ -42,6 +42,8 @@ try {
       const p = await browser.newPage({ locale, viewport: { width, height } })
       p.setDefaultTimeout(6000)
       p.on('pageerror', (e) => errors.push(e.message))
+      // A signed-out visitor must not trigger a 401 on any page of this journey.
+      p.on('response', (r) => r.status() === 401 && errors.push('401 ' + r.url()))
       await p.goto(origin)
       await p.locator('.subject a').first().waitFor()
       assert.ok((await p.locator('.subject').first().boundingBox())!.y < height)

@@ -504,18 +504,21 @@ function App() {
   }
   useEffect(() => {
     if (path === '/login-error') return
-    Promise.all([
-      api('meta'),
-      api('projects?limit=100'),
+    // The server sets this marker beside the session cookie; without it nobody is signed in,
+    // and asking for /me would only log a 401.
+    const signed = () => document.cookie.split('; ').includes('atelier_signed=1')
+    const me = () =>
       api('me').catch((e) => {
         if (e.code !== 'AUTH_REQUIRED') throw e
+        document.cookie = 'atelier_signed=; Max-Age=0; path=/'
         return null
-      }),
-    ])
-      .then(([m, p, me]) => {
+      })
+    Promise.all([api('meta'), api('projects?limit=100'), signed() ? me() : null])
+      .then(async ([m, p, user]) => {
         setMeta(m)
         setProjects(p.items)
-        setUser(me)
+        // A session older than the marker receives it with the replies above.
+        setUser(user || (signed() ? await me() : null))
       })
       .catch(setError)
   }, [version])
