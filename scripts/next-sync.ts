@@ -153,8 +153,9 @@ export function log(p: Plan, rows: Rows, have: Stored, remove = false): Log {
         const apart = status !== 'lead' && !sender && base.text !== files.get(chapter)?.ours[0]?.base.text
         return { id, chapter, rooms, part, flag, frames, status, by, ...(apart && { apart }) }
       })
-  /** Not when the same keys are only written down in other lines. */
+  /** Not when the same keys are only written down in other lines, or a label was moved. */
   const other = (id: string) => {
+    if (rows.relabelled.includes(id)) return false
     const [was, is] = [have.entries.get(id)!, entries.get(id)!]
     return plain(keysOf(was)) !== plain(keysOf(is)) && plain(was.after) !== plain(is.after)
   }
@@ -196,7 +197,11 @@ export function describe(p: Plan, rows: Rows, have: Stored, remove = false) {
   for (const id of change) {
     const [was, e] = [have.entries.get(id)!, entry.get(id)!]
     const [before, now] = [was, e].map((x) => keysOf(x).flat())
-    const keys = plain(before) === plain(now) ? '' : `（按键原来 ${before.length} 行，现在 ${now.length} 行）`
+    const keys = rows.relabelled.includes(id)
+      ? '（按键没变，只挪了房间标签）'
+      : plain(before) === plain(now)
+        ? ''
+        : `（按键原来 ${before.length} 行，现在 ${now.length} 行）`
     out.push(`  ~ ${id}：${differ(was, { ...brief(e), ...detail(e) })}${keys}`)
     if (was.how !== e.how) out.push(`      现在写成：${e.how}`)
   }

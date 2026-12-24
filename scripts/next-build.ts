@@ -89,6 +89,8 @@ export type Rows = {
   files: { sha: string; chapter: string; name: string; body: Buffer }[]
   tracks: { sha: string; chapter: string; d: TrackInfo; pieces: Buffer[] | null }[]
   maps: { chapter: string; room: string; sha: string; body: Buffer }[]
+  /** Entries with the keys they had, in which only the label of a room was moved. */
+  relabelled: string[]
   /** What to tell whoever runs the command. */
   notes: string[]
 }
@@ -221,6 +223,7 @@ export async function build(
     return { ...all[timing], timing, file: path, commit, date: moment(date), by, text }
   }
   const entries: Entry[] = []
+  const relabelled: string[] = []
   const chapters: Chapter[] = []
   let total = 0
   for (const id of CHAPTERS) {
@@ -360,16 +363,19 @@ export async function build(
       for (let k = 2; ids.includes(want) || gone.has(want); k++) want = `${stem(m)}-${k}`
       ids[i] = want
     })
-    /** Every key of the chapter with these lines put in, whatever line or room they are written in. */
-    const keysWith = (blocks: Change[]) => {
+    /** Every key of the chapter with these lines put in, whatever line it is written in, room by room or not. */
+    const keysWith = (blocks: Change[], byRoom: boolean) => {
       const g = apply(f, blocks)
-      const lines = flat(g.lines, g.reads, g.name).filter(([text]) => !/^\s*#/.test(text))
+      const lines = flat(g.lines, g.reads, g.name).filter(([text]) => byRoom || !/^\s*#/.test(text))
       return signature(fingerprints(rooms(lines)))
     }
-    // The same keys as before, only cut into other lines: it stays the way it is stored.
+    // The same keys as before, only cut into other lines: it stays the way it is stored. With a label in another
+    // place it does not, or it would no longer be what was replayed.
     made.forEach((m, i) => {
       const was = before.entries.find((e) => e.id === ids[i])
-      if (!was?.blocks || was.base.text !== base.text || keysWith(was.blocks) !== keysWith(own[i])) return
+      const same = (byRoom: boolean) => keysWith(was!.blocks!, byRoom) === keysWith(own[i], byRoom)
+      if (!was?.blocks || was.base.text !== base.text || !same(false)) return
+      if (!same(true)) return void relabelled.push(was.id)
       own[i] = m.blocks = was.blocks
       m.s = shape(f, was.blocks)
     })
@@ -627,5 +633,5 @@ export async function build(
       notes.push(`${c.id}：收录版的路线还没导出，页面上先只比按键`)
   const { uploader } = extra
   must(uploader, 'extra.json 里没有写 uploader，也就是谁上传的')
-  return { uploader, entries, chapters, files: [...files.values()], tracks, maps, notes }
+  return { uploader, entries, chapters, files: [...files.values()], tracks, maps, relabelled, notes }
 }

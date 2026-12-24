@@ -579,6 +579,57 @@ test('the new site: sync, pages and the official repository', async (t) => {
     eq((await get<Page>('2b-r-02.json')).changes![0].new, stored)
     eq((await sync({ leads: [] }, true)).n, 0)
   })
+  await t.test('a label put where it belongs is no news either, but the page has it', async () => {
+    const four = repo.at(repo.head, '4B.tas')!
+    const [p, x, y] = [split(four)[3].trim(), firstLine('4B', 1), firstLine('4B', 2)]
+    const [inP, inX, inY]: [string, string[]][] = [
+      [p, shorter(p, 1)],
+      [x, ['4,D', ...shorter(x, 5)]],
+      [y, shorter(y, 1)],
+    ]
+    const early = (text: string) => text
+    /** The first frames of r-02 are written above its label. */
+    const late = (text: string) => text.replace('\n#lvl_r-02\n   4,D\n', '   4,D\n\n#lvl_r-02\n')
+    const list = (label: (text: string) => string): Mine => {
+      const [both, one] = [label(change(four, [inP, inX], 2)), change(four, [inY], 1)]
+      return {
+        chapter: '4B',
+        text: label(change(four, [inP, inX, inY], 3)),
+        changes: [
+          { room: 'r-01、r-02', frames: 2, single: 'single/4B_r-01_r-02_2f.tas', text: both },
+          { room: 'r-03', frames: 1, single: 'single/4B_r-03_1f.tas', text: one },
+        ],
+      }
+    }
+    words.push('-3f 4B 0:01.000(1) -> 0:01.000(1)', '-2f [r-01、r-02]: 早 2 帧', '-1f [r-03]: 早 1 帧')
+    mine.push(list(late))
+    await folder(dir, older as typeof repo, mine, words, ['2B', '5A'])
+    const added = await sync({ leads: [] }, true)
+    eq(added.p.entries.add, ['4b-r-01-r-02', '4b-r-03'])
+    await added.go()
+    const was = await get<Page>('4b-r-01-r-02.json')
+    const { batches } = await get<Updates>('updates.json')
+
+    mine.splice(-1, 1, list(early))
+    await folder(dir, older as typeof repo, mine, words, ['2B', '5A'])
+    const next = await sync({ leads: [] }, true)
+    eq([next.p.entries.add, next.p.entries.change, next.p.entries.gone], [[], ['4b-r-01-r-02'], []])
+    assert.match(next.lines.join('\n'), /~ 4b-r-01-r-02：.*（按键没变，只挪了房间标签）/)
+    await next.go()
+    eq((await get<Updates>('updates.json')).batches, batches)
+    const is = await get<Page>('4b-r-01-r-02.json')
+    const news = (page: Page) => page.changes!.map((c) => c.new)
+    const between = split(four)
+      .slice(4, 7)
+      .map((line) => line.trim())
+    eq(news(was), [[...inP[1], ...between, '4,D'], inX[1].slice(1)])
+    eq(news(is), [inP[1], inX[1]])
+    // It is still the file that was replayed, not one put together here.
+    eq([was, is].map((e) => [e.download!.name, e.download!.replayed]), Array(2).fill(['4B_r-01_r-02_2f.tas', 'game'])) // prettier-ignore
+    const file = await app.request(new URL(is.download!.url).pathname)
+    eq(await file.text(), mine.at(-1)!.changes[0].text)
+    eq((await sync({ leads: [] }, true)).n, 0)
+  })
   await t.test('the official version makes the same find by other keys: the place stays', async () => {
     const [one, next] = [0, 1].map((i) => firstLine('3B', i))
     const was = repo.at(repo.head, '3B.tas')!
