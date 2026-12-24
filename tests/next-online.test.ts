@@ -1,0 +1,86 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { seed } from '../scripts/fixtures.js'
+import { local } from '../scripts/local.js'
+import { account, accountSql, keep, verifier } from '../scripts/next-online.js'
+import { Refused } from '../scripts/next-build.js'
+import { DB, pool, tables } from '../server/store.js'
+
+const eq: (a: unknown, b: unknown, why?: string) => void = assert.deepEqual
+const migration = (file: string) => readFileSync(new URL('../migrations/' + file, import.meta.url), 'utf8')
+
+test('a password becomes what PostgreSQL stores for it', () => {
+  // The example of RFC 7677.
+  eq(
+    verifier('pencil', Buffer.from('W22ZaJ0SNY7soEsUEjb6gQ==', 'base64')),
+    'SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=',
+  )
+})
+
+test('the account command keeps the password out of the SQL, and changes it when asked', () => {
+  const folder = join(mkdtempSync(join(tmpdir(), 'atelier-')), 'next')
+  const make = (renew = false) => account(folder, 'abcdefghijklmnopqrst', 'eu-west-1', renew)
+  const kept = () => JSON.parse(readFileSync(join(folder, 'online.json'), 'utf8'))
+  const { sql, file } = make()
+  const { password } = kept()
+  eq(password.length, 48)
+  assert(!sql.includes(password))
+  eq(readFileSync(file, 'utf8'), sql)
+  make()
+  eq(kept().password, password, 'asked twice')
+  writeFileSync(join(folder, 'online.json'), JSON.stringify({ ...kept(), host: 'somewhere' }))
+  make(true)
+  assert(kept().password !== password && kept().password.length === 48)
+  eq(kept().host, 'somewhere')
+  assert.throws(() => account(folder, 'postgres://x', 'eu-west-1'), Refused)
+})
+
+test('the account reads the old tables, writes only the new ones, and a backup comes back whole', async (t) => {
+  const env = await local(55692)
+  t.after(() => env.stop())
+  // A database like the hosted one, where postgres is not a superuser.
+  await env.pg.createDatabase('hosted')
+  const at = (user: string, password: string) =>
+    pool(env.url.replace(/\/\/.*@/, `//${user}:${password}@`).replace(/postgres$/, 'hosted'))
+  const root = pool(env.url.replace(/postgres$/, 'hosted'))
+  await root.query(`create role host with login createrole bypassrls password 'host';
+    grant create on database hosted to host`)
+  await root.end()
+  const host = at('host', 'host')
+  await host.query(migration('001.sql'))
+  await new DB(host).tx(true, seed)
+  const sql = accountSql('secret')
+  await host.query(sql)
+  const seen = (await host.query(sql)) as unknown as { rows: unknown[] }[]
+  eq(seen.at(-1)!.rows, [{ old_tables: '16', can_write_old: '0', new_tables: '9' }], 'run twice')
+
+  const mine = at('atelier_sync', 'secret')
+  const n = async (db: typeof mine, table: string) =>
+    (await db.query(`select count(*)::int as n from ${table}`)).rows[0].n
+  for (const table of tables) eq(await n(mine, 'atelier.' + table), await n(host, 'atelier.' + table), table)
+  assert((await n(mine, 'atelier.candidates')) > 0)
+  const refused = (q: string) => assert.rejects(mine.query(q), /permission denied|must be owner/, q)
+  for (const table of [...tables, 'state', 'requests', 'quotas', 'errors']) {
+    await refused(`delete from atelier.${table}`)
+    await refused(`drop table atelier.${table}`)
+  }
+  await refused("update atelier.accounts set d=d||'{}'")
+  await refused('create table atelier.more(id text)')
+  await refused('create table atelier_next.more(id text)')
+  await mine.query(`insert into atelier_next.syncs(d) values ('{}');
+    update atelier_next.state set rev=rev+1; delete from atelier_next.syncs`)
+  await assert.rejects(at('atelier_sync', 'wrong').query('select 1'), /password authentication failed/)
+
+  const folder = mkdtempSync(join(tmpdir(), 'atelier-'))
+  const said: string[] = []
+  const dir = await keep(mine, folder, (s) => said.push(s), 55693)
+  assert(said.some((s) => /逐行都一样/.test(s)))
+  assert(!said.some((s) => s.includes('✗')), said.join('\n'))
+  assert(existsSync(join(dir, 'manifest.json')))
+  eq(readdirSync(folder).length, 1, 'the second copy is gone')
+  await mine.end()
+  await host.end()
+})
