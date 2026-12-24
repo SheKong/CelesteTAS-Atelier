@@ -62,15 +62,19 @@ function changes(a: string[], b: string[]) {
 }
 
 export function diff(official: Files, ours: string[]): Block[] {
-  // A Read that our file still has stays closed. One it opened is opened here too.
-  const kept = new Set(ours.map((l) => l.replace(/\s/g, '')))
-  const lines: Line[] = official.lines.flatMap((l, n): Line[] =>
-    READ.test(l) && !kept.has(l.replace(/\s/g, ''))
-      ? flat([l], official.reads, official.name)
-      : [[l, official.name, n + 1]],
-  )
+  // A Read that both have stays closed. One that our file opened, or shortened, is opened on both sides.
+  const plain = (l: string) => l.replace(/\s/g, '')
+  const open = (list: string[], other: string[]) => {
+    const kept = new Set(other.map(plain))
+    return list.flatMap((l, n): Line[] =>
+      READ.test(l) && !kept.has(plain(l))
+        ? flat([l], official.reads, official.name)
+        : [[l, official.name, n + 1]],
+    )
+  }
+  const lines = open(official.lines, ours)
   const a = lines.map((l) => l[0].trimEnd())
-  const b = ours.map((l) => l.trimEnd())
+  const b = open(ours, official.lines).map((l) => l[0].trimEnd())
   const near: [number, number, number, number][] = []
   for (const [a0, a1, b0, b1] of changes(a, b)) {
     const last = near[near.length - 1]

@@ -232,6 +232,13 @@ test('the lines a change replaces', () => {
     [['p', 'part.tas', 4, ['5,R'], ['3,R']]],
   )
   assert.match(whole(files, inside, 21, 19).join('\n'), /#lvl_p\n4,D\n {3}3,R/)
+  // It can also keep the Read for the part before, and open only the rest.
+  const two = { ...files, reads: { 'part.tas': split('#Start\n#lvl_p\n4,D\n5,R\n#lvl_q\n6,U\n#End') } }
+  const rest = main.replace('Read,part,Start,End', 'Read,part,Start,lvl_q\n\n#lvl_q\n5,U\n#End')
+  eq(
+    diff(two, split(rest)).map((x) => [x.room, x.file, x.from, x.old, x.new]),
+    [['q', 'part.tas', 6, ['6,U'], ['5,U']]],
+  )
   assert.throws(() => apply(files, [{ ...b, from: 4, to: 4 }]), /BLOCK_DOES_NOT_FIT/)
 })
 

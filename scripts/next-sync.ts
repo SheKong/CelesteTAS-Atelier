@@ -140,7 +140,11 @@ export function log(p: Plan, rows: Rows, have: Stored, remove = false): Log {
         const apart = status !== 'lead' && base.text !== files.get(chapter)?.ours[0]?.base.text
         return { id, chapter, rooms, part, flag, frames, status, by, ...(apart && { apart }) }
       })
-  const other = (id: string) => plain(keysOf(have.entries.get(id)!)) !== plain(keysOf(entries.get(id)!))
+  /** Not when the same keys are only written down in other lines. */
+  const other = (id: string) => {
+    const [was, is] = [have.entries.get(id)!, entries.get(id)!]
+    return plain(keysOf(was)) !== plain(keysOf(is)) && plain(was.after) !== plain(is.after)
+  }
   return {
     by: rows.uploader,
     add: spots(p.entries.add, entries, chapters),

@@ -513,6 +513,21 @@ test('the new site: sync, pages and the official repository', async (t) => {
     )
     eq((await sync({ leads: [] }, true)).n, 0)
   })
+  await t.test('the same keys cut into other lines are no news', async () => {
+    const { batches } = await get<Updates>('updates.json')
+    const stored = (await get<Page>('2b-r-02.json')).changes![0].new
+    const cut: [string, string[]] = [b, ['1,D', `1,${keys(b)}`, ...shorter(b, 4)]]
+    const last: [string, string[]] = [split(two)[3].trim(), shorter(split(two)[3].trim(), 1)]
+    mine[0].text = change(two, [inA, cut, inC, last], 5)
+    mine[0].changes[1].text = change(two, [cut], 2)
+    await folder(dir, older as typeof repo, mine, words, ['2B', '5A'])
+    const next = await sync({ leads: [] }, true)
+    assert.match(next.lines.join('\n'), /~ 2b-r-02：下载的文件\n/)
+    await next.go()
+    eq((await get<Updates>('updates.json')).batches, batches)
+    eq((await get<Page>('2b-r-02.json')).changes![0].new, stored)
+    eq((await sync({ leads: [] }, true)).n, 0)
+  })
   await t.test('the official version makes the same find by other keys: the place stays', async () => {
     const [one, next] = [0, 1].map((i) => firstLine('3B', i))
     const was = repo.at(repo.head, '3B.tas')!

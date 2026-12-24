@@ -324,8 +324,7 @@ export async function build(
       )
       own[at[0]].push(b)
     }
-    const all = own.flat()
-    const same = apply(f, all)
+    const same = apply(f, own.flat())
     const ours = rooms(flat(lines, f.reads, f.name))
     must(
       signature(fingerprints(rooms(flat(same.lines, same.reads, same.name)))) ===
@@ -362,6 +361,20 @@ export async function build(
       for (let k = 2; ids.includes(want) || gone.has(want); k++) want = `${stem(m)}-${k}`
       ids[i] = want
     })
+    /** Every key of the chapter with these lines put in, whatever line or room they are written in. */
+    const keysWith = (blocks: Change[]) => {
+      const g = apply(f, blocks)
+      const lines = flat(g.lines, g.reads, g.name).filter(([text]) => !/^\s*#/.test(text))
+      return signature(fingerprints(rooms(lines)))
+    }
+    // The same keys as before, only cut into other lines: it stays the way it is stored.
+    made.forEach((m, i) => {
+      const was = before.entries.find((e) => e.id === ids[i])
+      if (!was?.blocks || was.base.text !== base.text || keysWith(was.blocks) !== keysWith(own[i])) return
+      own[i] = m.blocks = was.blocks
+      m.s = shape(f, was.blocks)
+    })
+    const all = own.flat()
     const at = played(f)
     const first = own.map((blocks) => Math.min(...blocks.map((b) => at(b.file, b.from))))
     const done: Entry[] = made.map((m, i) => {

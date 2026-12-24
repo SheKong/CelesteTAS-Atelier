@@ -519,7 +519,8 @@ type Batch = Updates['batches'][number]
 function batch(b: Batch) {
   const lead = (e: Spot) => e.status === 'lead'
   const at = (e: Spot) => {
-    const text = `[${esc(e.rooms.join('、') + (e.flag ? `，${e.flag}` : e.part ? ' ' + e.part : ''))}]`
+    const spot = e.flag ? ', ' + e.flag.replace('～', '~') : e.part ? ' ' + e.part : ''
+    const text = `[${esc(e.rooms.join(', ') + spot)}]`
     return byId(e.id) ? `<a href="#${e.id}">${text}</a>` : text
   }
   const saves = (n: number) => `<span class="fr">${n < 0 ? '+' : '-'}${Math.abs(n)}f</span>`
@@ -533,16 +534,16 @@ function batch(b: Batch) {
   const [better, same] = [true, false].map((is) => b.change.filter((e) => (e.was !== e.frames) === is))
   /** Who found it, when that is not who uploaded it. */
   const who = (e: Spot) => {
-    const by = e.by.join('、')
-    return `${e.apart ? '（官方已有）' : ''}${by === b.by ? '' : ` <small>${signed(by)}</small>`}`
+    const by = e.by.join(', ')
+    return `${e.apart ? ' (官方已有)' : ''}${by === b.by ? '' : ` <small>${signed(by)}</small>`}`
   }
   const news = CHAPTERS.map((c) => {
     const of = <T extends { chapter: string }>(list: T[]) => list.filter((e) => e.chapter === c)
     const places = [
       each(of(done), (e) => `${saves(e.frames)} ${at(e)}${who(e)}`),
-      each(of(better), (e) => `${saves(e.frames)} ${at(e)}（原来 -${(e as (typeof better)[0]).was}f）`),
-      each(of(b.gone), (e) => `去掉 ${at(e)}（-${e.frames}f）`),
-      of(same).length ? `<li>换了按键，帧数不变：${of(same).map(at).join(' ')}</li>` : '',
+      each(of(better), (e) => `${saves(e.frames)} ${at(e)} (原来 -${(e as (typeof better)[0]).was}f)`),
+      each(of(b.gone), (e) => `去掉 ${at(e)} (-${e.frames}f)`),
+      of(same).length ? `<li>化简按键, 帧数不变: ${of(same).map(at).join(' ')}</li>` : '',
     ].join('')
     const [f] = of(b.files)
     if (!f) return places && line('out', name(c), places)
@@ -568,7 +569,7 @@ async function updates(): Promise<Html> {
   const { batches } = await get<Updates>('updates.json' + rev())
   return {
     title: '更新记录',
-    head: `<h1>更新记录</h1><p>每一批是谁、什么时候传上来的。${zoned()}。</p>`,
+    head: `<h1>更新记录</h1><p>每一批的上传时间和内容。${zoned().replace('，', ' ')}。</p>`,
     html: batches.map(batch).join('') || empty('还没有记录', '下一批传上来以后，这里会写。'),
   }
 }
