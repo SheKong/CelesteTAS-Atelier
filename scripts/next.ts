@@ -128,7 +128,7 @@ async function sync() {
     if (!total(p, remove)) say('和库里一样，不用写。')
     else if (!flag('write')) say('还没有写。看过没问题，在后面加上 --write 再跑一遍。')
     else {
-      await write(db, p, rows, seeds, remove)
+      await write(db, p, rows, have, seeds, remove)
       say('写好了。')
     }
     if (flag('write')) {

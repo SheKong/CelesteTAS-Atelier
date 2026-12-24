@@ -1,11 +1,12 @@
 // What the sync command writes and the pages of /next read.
-import type { Status } from '../next/api.js'
+import type { Batch, Status } from '../next/api.js'
 import type { Fingerprint, Kind, Timing } from '../next/core.js'
 
 /** The official version a change was made on. `text` says which one, whatever its commit is called. */
 export type Base = Timing & {
   file: string
   commit: string
+  /** When it was uploaded there, in UTC. */
   date: string
   by: string
   timing: Kind
@@ -24,11 +25,12 @@ export type Brief = {
   status: Status
   how: string
   by: string[]
-  date: string
   base: Base
   /** The rooms it changes: their keys on the official version, and ours. */
   before: Fingerprint[]
   after?: Fingerprint[]
+  /** The commit of the official update that is the same find, where the list says so. */
+  taken?: string
   /** Works without any other change. null: never tried on its own. */
   alone?: boolean | null
   with?: string[]
@@ -43,7 +45,6 @@ export type Detail = {
   alone_note?: string
   /** Changes that were in the file when it passed, for one that never ran alone. */
   checked_with?: string[]
-  checks?: { simulator: string; game: string }
   blocks?: Block[]
   /** Where each room sits in the base: file, first line after the label, number of lines. */
   places: Record<string, [file: string, line: number, length: number]>
@@ -59,7 +60,6 @@ export type Ours = Timing & {
   name: string
   sha: string
   timing: Kind
-  date: string
   by: string
   sig: string
   /** Rooms as this file plays them. */
@@ -67,18 +67,20 @@ export type Ours = Timing & {
   /** Official files it still reads. They are taken from the official version it was made on. */
   reads: string[]
   base: Pick<Base, 'commit' | 'date' | 'text'> & { sig: string }
-  simulator: string | null
-  game: string | null
+  /** Played from start to finish in the real game. */
+  game: boolean
   failed?: boolean
 }
 export type Chapter = {
   id: string
   ours: Ours[]
   /** The official version we played in the real game, and how that went. */
-  tested: { sig: string; date: string; failed?: boolean; note?: string }
+  tested: { sig: string; failed?: boolean; note?: string }
   /** Commands its official files use. */
   commands: string[]
 }
+/** What visitors are told about a sync. It is written down when it happens, because entries move on. */
+export type Log = Omit<Batch, 'at'>
 export type TrackInfo = {
   /** Fingerprint of the exported route and maps, and of the way they were cut. */
   made: string

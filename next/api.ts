@@ -2,6 +2,8 @@
 import type { Fingerprint, History, Kind, Reads, Timing } from './core.js'
 
 export type Status = 'verified' | 'unverified' | 'lead'
+/** In UTC, "2030-01-05T12:00:00Z". */
+type Time = string
 /** What the official file did to the rooms of an entry since the entry was made. */
 export type Standing =
   | { state: 'unchanged' }
@@ -9,8 +11,10 @@ export type Standing =
       state: 'already_has_it' | 'base_changed'
       /** The official version now presses the same keys. */
       same_inputs: boolean
+      /** Other keys, but looked into: it is the same find. */
+      same_find: boolean
       commit?: string
-      date?: string
+      date?: Time
       by?: string
       /** What that update saved. */
       frames: number | null
@@ -25,7 +29,8 @@ export type Head = {
   status: Status
   how: string
   by: string[]
-  date: string
+  /** When it was put on this site. */
+  uploaded: Time
   /** true: works without any other change. null: never tried on its own. Missing for a lead. */
   alone?: boolean | null
   with?: string[]
@@ -35,7 +40,7 @@ export type Head = {
   base: Timing & {
     file: string
     commit: string
-    date: string
+    date: Time
     by: string
     timing: Kind
     /** Still the official version of the chapter today. */
@@ -50,7 +55,6 @@ export type Head = {
 export type Way = {
   id: string
   name: string
-  short: string
   source: 'official' | 'atelier'
   /** Address of its text: a commit of the official repository, or the start of a SHA-256 here. */
   text: string
@@ -58,7 +62,8 @@ export type Way = {
   /** Where the room is in the file the page talks about, when that is not the file above. */
   lines?: [file: string, first: number, length: number]
   commit?: string
-  date?: string
+  /** When somebody first played the room this way in the official repository. */
+  date?: Time
   by?: string
   /** Address of its route in this room, when there is one. */
   route?: string
@@ -86,7 +91,6 @@ export type Page = Head & {
   /** For a change. */
   alone_note?: string
   checked_with?: string[]
-  checks?: { simulator: string; game: string }
   changes?: {
     room: string
     file: string
@@ -106,17 +110,17 @@ export type Page = Head & {
   apply?: string
 }
 
-type Run = Timing & { timing: Kind; date: string; by: string }
+/** `date` is when it was uploaded: to the official repository, or to this site. */
+type Run = Timing & { timing: Kind; date: Time; by: string }
 /** A chapter file of ours. */
-export type OurFile = Run & { file: string; needs: string[]; made_on: { commit: string; date: string } }
-export type OfficialFile = Run & { commit: string; updated: string; url: string; history: string }
+export type OurFile = Run & { file: string; needs: string[]; made_on: { commit: string; date: Time } }
+export type OfficialFile = Run & { commit: string; updated: Time; url: string; history: string }
 export type ChapterView = {
   state: 'faster_than_official' | 'leads_only' | 'nothing_yet'
   faster_by: number
   fastest: (({ from: 'atelier' } & OurFile) | ({ from: 'official' } & OfficialFile)) & {
     /** Played from start to finish in the real game, with the time it claims. */
     game_check: 'pass' | 'fail' | 'unknown'
-    checked: string | null
     note: string | null
   }
   official: OfficialFile
@@ -131,7 +135,7 @@ export type Index = {
   about: string
   rev: number
   official_repo: string
-  official_checked: string
+  official_checked: Time
   official_commit: string
   maybe_outdated: boolean
   chapters: Record<string, ChapterView>
@@ -140,14 +144,14 @@ export type Index = {
 }
 export type ChapterPage = ChapterView & {
   id: string
-  updates: { date: string; who: string; commit: string; d: number; rooms: string[] }[]
-  steps: { date: string; by: string; frames: number; change: number; commit: string }[]
+  updates: { date: Time; who: string; commit: string; d: number; rooms: string[] }[]
+  steps: { date: Time; by: string; frames: number; change: number; commit: string }[]
   /** null: the official version of today has no route yet. */
   rooms_without_route: string[] | null
 }
 export type HistoryPage = {
   id: string
-  now: { commit: string; date: string; kind: Kind; frames: number; time: string }
+  now: { commit: string; date: Time; kind: Kind; frames: number; time: string }
   history: History
   /** Commands the official files use. */
   commands: string[]
@@ -156,6 +160,26 @@ export type HistoryPage = {
   entries: { id: string; before: Fingerprint[]; after: Fingerprint[] }[]
 }
 export type TextPage = { path: string; lines: string[]; reads: Reads }
+
+/** An entry as it was when a batch came in. It may be called something else by now, or be gone. */
+export type Spot = Pick<Head, 'id' | 'chapter' | 'rooms' | 'part' | 'frames' | 'status' | 'by'> & {
+  flag?: string
+  /** Not in our file of the chapter, because the official version had it by then. */
+  apart?: boolean
+}
+/** What one sync brought. */
+export type Batch = {
+  at: Time
+  /** Who uploaded it. Each entry says who found it. */
+  by: string
+  add: Spot[]
+  /** Played with other keys. `was`: the frames it saved before. */
+  change: (Spot & { was: number })[]
+  gone: Spot[]
+  /** Our chapter files with another time. `was` is the fastest there was before: ours or the official one. */
+  files: { chapter: string; was: Timing; now: Timing }[]
+}
+export type Updates = { rev: number; batches: Batch[] }
 
 /** A room as the comparer draws it. Shapes are [width, height, x, y] or ['圆', radius, radius, x, y]. */
 export type Shape = (string | number)[]
@@ -213,5 +237,5 @@ export function get<T>(path: string): Promise<T> {
 export async function look() {
   const r = await fetch('/api/next/check', { method: 'POST' })
   if (!r.ok) throw Error(String(r.status))
-  return (await r.json()) as { changed: boolean; rev: number; checked: string }
+  return (await r.json()) as { changed: boolean; rev: number; checked: Time }
 }

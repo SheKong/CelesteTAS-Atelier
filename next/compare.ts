@@ -6,12 +6,14 @@ import { entity } from './entities.js'
 import { copy, fromText, list, match, pad, type Book, type Match } from './keys.js'
 import { ahead, moments } from './lead.js'
 import { LAG, PANEL, last, unpack, type Route } from './route.js'
+import { here } from './time.js'
 
 /** A room to compare. A file that was just dropped in brings its own lines and has no route. */
 export type Compared = Omit<RoomWays, 'versions'> & {
   versions: (Way & { raw?: string[]; first?: number })[]
 }
 type Side = Omit<Way, 'route'> & {
+  short: string
   raw: string[]
   numbers: number[] | null
   book: Book
@@ -20,6 +22,8 @@ type Side = Omit<Way, 'route'> & {
 export type Options = {
   chapter: string
   room?: string
+  /** When the official version was uploaded that a change was made on. */
+  base?: string
   a?: string
   b?: string
   /** The lines come from a file in this browser. */
@@ -63,6 +67,24 @@ const HTML = `
 <div><h3 id="nb"></h3><pre id="tb" tabindex="0" aria-label="乙的按键"></pre></div></div>
 <div class="ctl"><button id="cp">复制乙这间房的全部按键</button><span id="cps" class="sub" role="status"></span></div></div>`
 
+/** What each version is called, in full and behind 甲 or 乙, with days by the calendar of this computer. */
+function called(ways: Compared['versions'], base?: string) {
+  const taken = new Set<string>()
+  return ways.map((v) => {
+    if (v.id === 'base') {
+      const short = `官方版 ${here(base!)[0]}`
+      return { ...v, name: short + '（底稿）', short }
+    }
+    if (v.id[0] !== 'y') return { ...v, short: v.id === 'official' ? '官方版' : v.name }
+    const [day, time] = here(v.date!)
+    // The month will do for the first one in it, and the day for the first one of that day.
+    const when = [day.slice(0, 7), day].find((w) => !taken.has(w)) ?? `${day} ${time}`
+    taken.add(when)
+    return { ...v, name: `旧版 ${when}`, short: `${when} 旧版` }
+  })
+}
+type Named = ReturnType<typeof called>[number]
+
 /* ---------- getting a version ---------- */
 const opened = new Map<string, Promise<{ lines: Line[]; rooms: ReturnType<typeof rooms> }>>()
 function textOf(chapter: string, text: string) {
@@ -78,7 +100,7 @@ function textOf(chapter: string, text: string) {
   }
   return found
 }
-async function side(chapter: string, room: string, way: Compared['versions'][number]): Promise<Side> {
+async function side(chapter: string, room: string, way: Named): Promise<Side> {
   if (way.raw) {
     const from = way.first ?? 0
     const numbers = way.raw.map((_, i) => from + i)
@@ -110,7 +132,7 @@ const close = (u: Route, w: Route) =>
     return false
   })
 
-export function mount(el: HTMLElement, places: Compared[], o: Options) {
+export function mount(el: HTMLElement, compared: Compared[], o: Options) {
   el.classList.add('cmp')
   el.innerHTML = HTML
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => el.querySelector<T>('#' + id)!
@@ -124,6 +146,7 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
     t.addEventListener(kind, f as EventListener, { signal: off.signal })
   }
 
+  const places = compared.map((p) => ({ ...p, versions: called(p.versions, o.base) }))
   let place = places[0]
   let picked: [a: string, b: string] = ['', '']
   let solo = false
@@ -847,7 +870,7 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
     const official = find('official')
     const lead = both() && !one && start() ? early[B.route!.timed[start()]] : 0
     const what = [
-      official?.date && !find('base') ? `官方版在这间房从 ${official.date} 起没变过。` : '',
+      official?.date && !find('base') ? `官方版在这间房从 ${here(official.date)[0]} 起没变过。` : '',
       find('new')?.name === '收录版' ? '收录版是官方版加上这里收的改动。' : '',
       lead && lead > 0 ? `到这一处时乙已经早 ${lead} 帧，是这间房前面那处省的。` : '',
     ].join('')

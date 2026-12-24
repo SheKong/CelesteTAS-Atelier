@@ -24,7 +24,8 @@ export const CHAPTERS = '1A 1B 1C 2A 2B 2C 3A 3B 3C 4A 4B 4C 5A 5B 5C 6A 6B 6C 7
 const HOUR = 3600e3
 const TIMEOUT = 8000
 
-export type Step = [date: string, who: string, frames: number, change: number, commit: string]
+/** The day here, and in `Now`, is for reading the table. The exact time of a commit is in the history. */
+export type Step = [day: string, who: string, frames: number, change: number, commit: string]
 export type Now = {
   commit: string
   path: string
@@ -148,7 +149,7 @@ export function updatesSince(o: Pick<Official, 'history'>, version: number): Upd
     const [date, who, frames, commit, , list] = o.history.v[i]
     const was = new Set(o.history.v[i - 1][5])
     out.push({
-      date: date.slice(0, 10),
+      date: moment(date),
       who,
       commit,
       d: frames !== null && o.history.v[i - 1][2] !== null ? frames - o.history.v[i - 1][2]! : 0,
@@ -190,6 +191,15 @@ async function head(fetcher: Fetch) {
 /** GitHub answers in UTC, where an evening in America is already tomorrow. */
 const eastern = (iso: string) =>
   new Date(iso).toLocaleString('sv-SE', { timeZone: 'America/New_York' }).replace(' ', 'T')
+/** The time of a commit in UTC. Git writes an offset behind it. Without one it comes from `eastern`. */
+export function moment(date: string) {
+  const short = (at: number) => new Date(at).toISOString().slice(0, 19) + 'Z'
+  if (/(Z|[+-]\d\d:\d\d)$/.test(date)) return short(Date.parse(date))
+  const behind = (at: number) => at - Date.parse(eastern(short(at)) + 'Z')
+  const wall = Date.parse(date + 'Z')
+  // Twice, in case the clocks were changed in between.
+  return short(wall + behind(wall + behind(wall)))
+}
 /** Commits that touched a file, newest first: from the API, or from the page feed when that is used up. */
 async function commitsOf(fetcher: Fetch, path: string, at: string): Promise<Commit[]> {
   try {

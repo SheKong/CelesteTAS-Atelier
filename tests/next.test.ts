@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { ChapterPage, HistoryPage, Index, Page, Piece, RoomMap, TextPage } from '../next/api.js'
+import type { ChapterPage, HistoryPage, Index, Page, Piece, RoomMap, TextPage, Updates } from '../next/api.js'
 import { flat, frames, split } from '../next/core.js'
 import { fromText } from '../next/keys.js'
 import { unpack } from '../next/route.js'
@@ -17,6 +17,7 @@ import { CHAPTERS, checkOfficial } from '../server/next-official.js'
 import { EXTRA, ROOMS, at, change, folder, world, type Mine } from './next-world.js'
 
 const eq: (a: unknown, b: unknown, why?: string) => void = assert.deepEqual
+const A = 'Player A with Model X'
 const firstLine = (chapter: string, room: number) => ROOMS[chapter][room][1][0]
 const keys = (line: string) => line.split(/,(.*)/)[1]
 /** The same keys, some frames shorter. */
@@ -97,7 +98,6 @@ test('the new site: sync, pages and the official repository', async (t) => {
         frames: 1,
         how: '人再高一点就接得上',
         by: ['Player A with Model X'],
-        date: '2030-01-04',
         gap: '高度差 0.5 像素',
         gap_size: 0.5,
         tried: ['小改了一遍，没有。'],
@@ -125,7 +125,7 @@ test('the new site: sync, pages and the official repository', async (t) => {
       p,
       n: total(p, remove),
       lines: describe(p, rows, have),
-      go: () => write(db, p, rows, seeds, remove),
+      go: () => write(db, p, rows, have, seeds, remove),
     }
   }
 
@@ -221,8 +221,28 @@ test('the new site: sync, pages and the official repository', async (t) => {
       [b2.state, b2.faster_by, b2.fastest.from, b2.fastest.game_check],
       ['faster_than_official', 4, 'atelier', 'pass'],
     )
-    eq([b2.fastest.by, b2.fastest.date], ['Player A with Model X、Player B', '2030-01-04'])
-    eq([a1.state, a1.fastest.by, a1.fastest.date], ['nothing_yet', 'Ada & Bo', '2030-01-02'])
+    eq(b2.fastest.by, 'Player A with Model X、Player B')
+    eq([a1.state, a1.fastest.by, a1.fastest.date], ['nothing_yet', 'Ada & Bo', at(2)])
+    // Entries and our files have one time, the one of the sync that brought them.
+    const { batches } = await get<Updates>('updates.json')
+    const [{ at: uploaded }] = batches
+    assert.match(uploaded, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)
+    assert.ok(Date.now() - Date.parse(uploaded) < 60e3)
+    eq([...new Set([...index.entries.map((e) => e.uploaded), b2.fastest.date])], [uploaded])
+    eq(
+      batches.map((x) => [x.add.map((e) => e.id), x.change, x.gone]),
+      [[['2b-r-01', '2b-r-02', '2b-r-03', '3a-r-02-lead', '5a-s-01'], [], []]],
+    )
+    eq(
+      batches[0].files.map((f) => [f.chapter, f.was.frames, f.now.time, f.now.frames]),
+      ['2B', '5A'].map((id) => {
+        const { official, fastest } = index.chapters[id]
+        return [id, official.frames, fastest.time, fastest.frames]
+      }),
+    )
+    const came = new Map(batches[0].add.map((e) => [e.id, e]))
+    eq([batches[0].by, came.get('2b-r-02')!.by, came.get('2b-r-02')!.flag], [A, [A], '3 旗'])
+    eq(came.get('2b-r-03')!.by, ['Player B'], 'found by somebody else')
     eq(a3.state, 'leads_only')
 
     const e = await get<Page>('2b-r-02.json')
@@ -349,7 +369,7 @@ test('the new site: sync, pages and the official repository', async (t) => {
     const mark = (id: string) => index.entries.find((e) => e.id === id)!.official
     const own = mark('2b-r-02')
     assert.ok(own.state === 'already_has_it')
-    eq([own.same_inputs, own.by, own.date, own.frames], [false, 'Cy', '2030-01-05', 2])
+    eq([own.same_inputs, own.same_find, own.by, own.date, own.frames], [false, false, 'Cy', at(5), 2])
     eq(mark('2b-r-01').state, 'unchanged')
     const b2 = index.chapters['2B']
     eq([b2.fastest.from, b2.behind, b2.faster_by], ['atelier', true, 2])
@@ -438,6 +458,8 @@ test('the new site: sync, pages and the official repository', async (t) => {
   })
 
   /* ---------- the list moves on ---------- */
+  // It was made against the version before the last two updates.
+  const older = { ...repo, head: repo.commits[1].sha, at: repo.at, log: repo.log, textAt: repo.textAt }
   await t.test('one more change: only that is written, and nothing goes by itself', async () => {
     const line = split(two)[3].trim()
     const more: [string, string[]] = [line, shorter(line, 1)]
@@ -448,15 +470,8 @@ test('the new site: sync, pages and the official repository', async (t) => {
       single: 'single/2B_r-01_2_1f.tas',
       text: change(two, [more], 1),
     })
-    // The list was made against the version before the last two updates.
-    const before = { ...repo, head: repo.commits[1].sha, at: repo.at, log: repo.log, textAt: repo.textAt }
-    await folder(
-      dir,
-      before as typeof repo,
-      mine,
-      [...words.slice(0, 2), '-1f [r-01]: 又早 1 帧', ...words.slice(2)],
-      ['2B', '5A'],
-    )
+    words.splice(2, 0, '-1f [r-01]: 又早 1 帧')
+    await folder(dir, older as typeof repo, mine, words, ['2B', '5A'])
     const next = await sync()
     eq([next.p.entries.add, next.p.entries.gone], [['2b-r-01-2'], []])
     assert.ok(next.lines.some((l) => /~ 2B：收录版 .+ -> 收录版 /.test(l)))
@@ -467,6 +482,61 @@ test('the new site: sync, pages and the official repository', async (t) => {
     await (await sync({ leads: [] }, true)).go()
     eq((await call('3a-r-02-lead.json')).status, 404)
     eq((await sync({ leads: [] })).n, 0)
+  })
+  await t.test('other keys for the same frames: the same place at the same address', async () => {
+    const was = await get<Page>('2b-r-02.json')
+    const tidy: [string, string[]] = [b, ['1,D', ...shorter(b, 3)]]
+    const last: [string, string[]] = [split(two)[3].trim(), shorter(split(two)[3].trim(), 1)]
+    mine[0].text = change(two, [inA, tidy, inC, last], 5)
+    mine[0].changes[1].text = change(two, [tidy], 2)
+    await folder(dir, older as typeof repo, mine, words, ['2B', '5A'])
+    const next = await sync({ leads: [] }, true)
+    eq([next.p.entries.add, next.p.entries.change, next.p.entries.gone], [[], ['2b-r-02'], []])
+    assert.match(next.lines.join('\n'), /~ 2b-r-02：.*按键原来 1 行，现在 2 行/)
+    await next.go()
+    const is = await get<Page>('2b-r-02.json')
+    eq([is.changes![0].new, is.uploaded, is.frames], [tidy[1], was.uploaded, was.frames])
+    const [{ at, ...news }, removed, first] = (await get<Updates>('updates.json')).batches
+    eq([news.add, news.gone, news.files], [[], [], []], 'as fast as before')
+    eq(
+      news.change.map((e) => [e.id, e.was, e.frames]),
+      [['2b-r-02', 2, 2]],
+    )
+    eq((await get<Index>('index.json')).chapters['2B'].fastest.date, at, 'a new file, though')
+    eq(
+      [removed, first].map((x) => [...x.gone, ...x.add].map((e) => e.id)),
+      [['3a-r-02-lead'], ['2b-r-01-2']],
+    )
+    eq(
+      first.files.map((f) => f.was.frames - f.now.frames),
+      [1],
+    )
+    eq((await sync({ leads: [] }, true)).n, 0)
+  })
+  await t.test('the official version makes the same find by other keys: the place stays', async () => {
+    const [one, next] = [0, 1].map((i) => firstLine('3B', i))
+    const was = repo.at(repo.head, '3B.tas')!
+    // It also changes how the next room starts, so the site cannot tell by itself.
+    const theirs = change(was, [[one, ['1,L', ...shorter(one, 2)]], [next, [`${parseInt(next)},U`]]], 1) // prettier-ignore
+    const sha = repo.commit('-1f 3B.tas from Flo', { '3B.tas': theirs }, at(8), 'Tracker')
+    await late(61)
+    await get<Index>('index.json')
+    const now = { ...older, at: (s: string, p: string) => repo.at(p === '3B.tas' ? sha : s, p) }
+    const state = `官方已有：01-08 ${sha.slice(0, 7)} 用另一种按键做出了同样的 1 帧`
+    const taken: Mine = { chapter: '3B', text: theirs, changes: [{ room: 'r-01', frames: 1, state }] }
+    await folder(dir, now as typeof repo, [...mine, taken], words, ['2B', '5A'])
+    await assert.rejects(sync({ leads: [] }, true), /3B r-01：.*kept 里都没有它/)
+    const file = join(dir, '3B_r-01_1f.tas')
+    writeFileSync(file, change(was, [[one, shorter(one, 1)]], 1))
+    const about = { id: '3b-r-01', chapter: '3B', frames: 1, how: '早 1 帧起步', by: [A] }
+    const kept = [{ ...about, at: repo.commits[0].sha, file }]
+    const added = await sync({ leads: [], kept }, true)
+    eq([added.p.entries.add, added.p.entries.gone], [['3b-r-01'], []])
+    await added.go()
+    const { official } = await get<Page>('3b-r-01.json')
+    assert.ok(official.state === 'already_has_it')
+    eq([official.same_inputs, official.same_find, official.by], [false, true, 'Flo'])
+    eq((await sync({ leads: [], kept }, true)).n, 0)
   })
   await t.test('the old tables were never touched', async () => eq(await oldTables(), untouched))
 })

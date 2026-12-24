@@ -240,24 +240,28 @@ export function chapterState(versions: Version[], entries: { status: string }[])
   return entries.some((e) => e.status !== 'verified') ? 'lead' : 'none'
 }
 
+type Mark = { kind: 'moved' | 'has'; same?: boolean; told?: boolean; update: Update | null }
 /**
  * Does a change still fit the official file? `before` and `after` are its rooms with the old and the
  * new keys, `now` the rooms of the official file today, `updates` what the official file did since.
+ * `taken` is the update that somebody found to be the same change by other keys.
  */
 export function mark(
-  change: { frames: number; before: Fingerprint[]; after?: Fingerprint[] },
+  change: { frames: number; before: Fingerprint[]; after?: Fingerprint[]; taken?: string },
   now: Fingerprint[],
   updates: Update[],
-): null | { kind: 'has'; same: boolean; update: Update | null } | { kind: 'moved'; update: Update | null } {
+): Mark | null {
   const current = new Map(now)
   const mine = (room: string) => change.before.some(([r]) => r === room)
   const hits = (u: Update) => u.rooms.some(mine)
   if (change.before.every(([r, h]) => current.get(r) === h)) return null
   const last = [...updates].reverse().find(hits) || null
   if (change.after?.every(([r, h]) => current.get(r) === h)) return { kind: 'has', same: true, update: last }
+  const told = updates.find((u) => u.commit === change.taken)
+  if (told) return { kind: 'has', told: true, update: told }
   // An update that touched only these rooms and saved at least as much is the same find.
   const own = updates.find((u) => hits(u) && -u.d >= change.frames && u.rooms.every(mine))
-  return own ? { kind: 'has', same: false, update: own } : { kind: 'moved', update: last }
+  return own ? { kind: 'has', update: own } : { kind: 'moved', update: last }
 }
 
 /** Every official version of a chapter: `h` lists each way a room was ever played, `v` points into it. */
@@ -306,7 +310,7 @@ export function whichBase(rs: Room[], history: History) {
   if (!best || best.shared < Math.max(1, best.version[5].length * 0.5)) return null
   const [date, who, count, commit, , list] = best.version
   return {
-    date: date.slice(0, 10),
+    date,
     who,
     frames: count,
     commit,

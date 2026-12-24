@@ -247,7 +247,6 @@ export async function folder(dir: string, repo: Repo, mine: Mine[], words: strin
         房间: c.room,
         帧: c.frames,
         谁找到的: c.by ?? '甲会话',
-        日期: '2030-01-04',
         单处文件: c.single ?? '',
         状态: c.state ?? '在用',
       })),
@@ -266,6 +265,7 @@ export async function folder(dir: string, repo: Repo, mine: Mine[], words: strin
   put(`试验_${words.length}处_各章优化说明汇总.txt`, words.join('\n'))
 }
 export const EXTRA: Extra = {
+  uploader: 'Player A with Model X',
   who: [
     ['甲会话', 'Player A with Model X'],
     ['乙', 'Player B'],

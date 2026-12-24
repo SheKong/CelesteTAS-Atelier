@@ -22,6 +22,7 @@ import {
 import { hash } from '../server/core.js'
 import {
   CHAPTERS,
+  moment,
   readNames,
   roomsAt,
   textKey,
@@ -47,12 +48,14 @@ type Row = {
   章: string
   上游: { 计时: Clock; 'SHA-256': string }
   我们: { 计时: Clock; 文件名: string; 'SHA-256': string; 比上游快几帧: number }
-  改动: { 房间: string; 帧: number; 谁找到的: string; 日期: string; 单处文件: string; 状态: string }[]
+  改动: { 房间: string; 帧: number; 谁找到的: string; 单处文件: string; 状态: string }[]
   核对: { 实机: string }
   附属文件: string[]
 }
 /** What the folder does not say. Kept next to the database, never in the repository. */
 export type Extra = {
+  /** Who uploads what comes from here. */
+  uploader: string
   /** Part of a finder's name in the list, and the name the site shows. */
   who: [part: string, name: string][]
   texts: Record<string, { how: string; detail?: string }>
@@ -63,15 +66,13 @@ export type Extra = {
   /** Chapters whose run in the real game could not be judged, and why. */
   unclear: Record<string, string>
   /** `at` is the commit of the official file the lead was found on. */
-  leads: (Pick<Entry, 'id' | 'chapter' | 'rooms' | 'frames' | 'how' | 'by' | 'date' | 'gap'> &
-    Pick<Entry, 'gap_size' | 'tried' | 'sure'> & { at: string })[]
+  leads: (Pick<Entry, 'id' | 'chapter' | 'rooms' | 'frames' | 'how' | 'by' | 'gap' | 'gap_size'> &
+    Pick<Entry, 'tried' | 'sure'> & { at: string })[]
   /** Changes the official version has by now, as they were: `at` as above, `file` is their download. */
-  kept: (Pick<Entry, 'id' | 'chapter' | 'frames' | 'how' | 'detail' | 'by' | 'date' | 'checks'> & {
-    at: string
-    file: string
-  })[]
+  kept: (Pick<Entry, 'id' | 'chapter' | 'frames' | 'how' | 'detail' | 'by'> & { at: string; file: string })[]
 }
 export type Rows = {
+  uploader: string
   entries: Entry[]
   chapters: Chapter[]
   files: { sha: string; chapter: string; name: string; body: Buffer }[]
@@ -94,6 +95,31 @@ const inBlock = (b: Change, file: string, from: number, length: number) =>
   b.file === file && from <= b.from && b.from <= from + length
 const shift = (blocks: Change[]) => blocks.reduce((n, b) => n + b.new.length - b.old.length, 0)
 const gzip = (o: unknown) => gzipSync(JSON.stringify(o), { level: 9 })
+
+type Spot = Pick<Entry, 'rooms' | 'part' | 'frames' | 'after'>
+/** Which stored change each of these is. It keeps its address, and what was noted down about it, for as
+ *  long as it is the same place, also when its keys were tidied up or replaced by better ones. What could
+ *  be two things is taken for neither. */
+export function sameAs(now: Spot[], before: (Spot & { id: string })[]) {
+  const together = (a: Spot, b: Spot) => a.rooms.join() === b.rooms.join()
+  const rules: ((a: Spot, b: Spot) => boolean)[] = [
+    (a, b) => JSON.stringify(a.after) === JSON.stringify(b.after),
+    (a, b) => together(a, b) && a.part === b.part,
+    (a, b) => together(a, b) && a.frames === b.frames,
+    (a, b) => a.part === b.part && a.frames === b.frames && a.rooms.some((r) => b.rooms.includes(r)),
+  ]
+  const ids: (string | undefined)[] = now.map(() => undefined)
+  for (const same of rules) {
+    const open = before.filter((b) => !ids.includes(b.id))
+    const left = now.filter((_, i) => !ids[i])
+    now.forEach((a, i) => {
+      if (ids[i]) return
+      const [one, ...more] = open.filter((b) => same(a, b))
+      if (one && !more.length && left.filter((c) => same(c, one)).length === 1) ids[i] = one.id
+    })
+  }
+  return ids
+}
 
 /** Every command in these lines: whatever is neither keys, nor a comment, nor a breakpoint. */
 const commandsIn = (lines: string[]) =>
@@ -168,7 +194,7 @@ export async function build(
     const all = times(f.lines)
     const timing: Kind = all['文件计时'] ? '文件计时' : '章节计时'
     must(all[timing], `${chapter}：官方文件里没有计时`)
-    return { ...all[timing], timing, file: path, commit, date: date.slice(0, 10), by, text }
+    return { ...all[timing], timing, file: path, commit, date: moment(date), by, text }
   }
   /** How far into the chapter a line is played. */
   const played = (f: Files) => {
@@ -235,7 +261,7 @@ export async function build(
     const sig = signature(roomsAt(o, n))
     const body = read(x.我们.文件名)
     must(hash(body) === x.我们['SHA-256'], `${id}：${x.我们.文件名} 的 SHA-256 和清单不一致`)
-    const ran = /^通过 (\d{4}-\d\d-\d\d)/.exec(x.核对.实机)?.[1]
+    const ran = x.核对.实机.startsWith('通过')
     const live = x.改动.filter((c) => c.状态 === '在用')
     const saved = live.reduce((sum, c) => sum + c.帧, 0)
     must(
@@ -248,7 +274,7 @@ export async function build(
       ours: [],
       commands: [...new Set(commandsIn([f.lines, ...Object.values(f.reads)].flat()))].sort(),
       // When the file that ran is the official one, the result is about the official version.
-      tested: live.length ? { sig: '', date: '' } : { sig, date: ran ?? '', note: extra.unclear[id] },
+      tested: live.length ? { sig: '' } : { sig, note: extra.unclear[id] },
     }
     chapters.push(chapter)
     if (!live.length) {
@@ -318,8 +344,6 @@ export async function build(
       if (text) used.add(text)
       return { c, blocks: own[i], s, text, single: singles[i] }
     })
-    /** Same place, same keys: the same entry as last time. */
-    const old = before.entries.filter((e) => e.chapter === id && e.status !== 'lead')
     const stem = (m: (typeof made)[number]) => {
       const nth = { 前一处: '1', 后一处: '2' }[partOf(m.c.房间) ?? '']
       const parts = m.c.单处文件
@@ -327,7 +351,10 @@ export async function build(
         : [id, m.s.rooms[0], ...m.s.rooms.slice(1).slice(-1)].join('_')
       return (nth ? [id, m.s.rooms[0], nth].join('_') : parts).toLowerCase().replaceAll('_', '-')
     }
-    const ids = made.map((m) => old.find((e) => JSON.stringify(e.after) === JSON.stringify(m.s.after))?.id)
+    const ids = sameAs(
+      made.map((m) => ({ rooms: m.s.rooms, part: partOf(m.c.房间), frames: m.c.帧, after: m.s.after })),
+      before.entries.filter((e) => e.chapter === id && e.status !== 'lead'),
+    )
     const gone = new Set([...extra.kept.map((e) => e.id), ...extra.leads.map((e) => e.id)])
     made.forEach((m, i) => {
       if (ids[i]) return
@@ -370,7 +397,6 @@ export async function build(
         status: 'verified',
         how: words.how,
         by: signed(m.c.谁找到的),
-        date: m.c.日期,
         base,
         before: m.s.before,
         after: m.s.after,
@@ -382,7 +408,6 @@ export async function build(
           note.alone_note ??
           (n2 > 1 ? `${'零一两三四五六七八九'[n2] ?? n2}间要一起套，整章快 ${m.c.帧} 帧` : undefined),
         checked_with: note.checked_with,
-        checks: { simulator: ran, game: ran },
         blocks: m.blocks,
         places: m.s.places,
         starts: startsOf(m.s.places, m.blocks, all),
@@ -400,17 +425,12 @@ export async function build(
       ...mine,
       ...keep(id, x.我们.文件名, body),
       timing: base.timing,
-      date: live
-        .map((c) => c.日期)
-        .sort()
-        .at(-1)!,
       by: [...new Set(live.flatMap((c) => signed(c.谁找到的)))].join('、'),
       sig: signature(fingerprints(ours)),
       rooms: fingerprints(ours),
       reads: readNames(lines),
       base: { commit: base.commit, date: base.date, text: base.text, sig },
-      simulator: ran,
-      game: ran,
+      game: true,
     } satisfies Ours)
   }
   must(total === list.合计快几帧, `各章加起来是 ${total} 帧，清单写的合计是 ${list.合计快几帧} 帧`)
@@ -418,6 +438,22 @@ export async function build(
   for (const t of said.filter((t) => !used.has(t)))
     notes.push(`说明里有一句没有对应的改动，没用上：${t.chapter} ${t.rooms.join('、')} -${t.frames}f`)
 
+  /** The update that the list names for a change the official version has by now. */
+  const takenBy = (chapter: string, at: string[], frames: number) => {
+    const row = list.章
+      .find((x) => x.章 === chapter)
+      ?.改动.find(
+        (c) =>
+          c.状态.startsWith('官方已有') &&
+          c.帧 === frames &&
+          names(c.房间, new Set(at)).join() === [...at].sort().join(),
+      )
+    const [sha] = /\b[0-9a-f]{7,40}\b/.exec(row?.状态 ?? '') ?? []
+    if (!sha) return undefined
+    const update = official[chapter].history.v.find((v) => v[3].startsWith(sha))
+    must(update, `${chapter} ${row!.房间}：清单说官方 ${sha} 已经有了，官方历史里没有这次提交`)
+    return update[3]
+  }
   // Changes the official version made as well. They stay as they were when they were found.
   for (const k of extra.kept) {
     const n = versionAt(k.chapter, k.at)
@@ -436,6 +472,7 @@ export async function build(
       order: Math.min(...blocks.map((b) => played(f)(b.file, b.from))),
       base,
       ...s,
+      taken: takenBy(k.chapter, s.rooms, k.frames),
       alone: true,
       with: [],
       blocks,
@@ -564,5 +601,7 @@ export async function build(
   for (const c of chapters)
     if (c.ours.length && !tracks.some((t) => t.sha === c.ours[0].sha.slice(0, 12)))
       notes.push(`${c.id}：收录版的路线还没导出，页面上先只比按键`)
-  return { entries, chapters, files: [...files.values()], tracks, maps, notes }
+  const { uploader } = extra
+  must(uploader, 'extra.json 里没有写 uploader，也就是谁上传的')
+  return { uploader, entries, chapters, files: [...files.values()], tracks, maps, notes }
 }

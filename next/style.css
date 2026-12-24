@@ -99,6 +99,9 @@ a {
   text-underline-offset: 3px;
   text-decoration-thickness: 1px;
 }
+time {
+  white-space: nowrap;
+}
 .sub {
   color: var(--sub);
   font-size: 14px;
@@ -502,7 +505,7 @@ footer p {
   color: var(--tc);
 }
 /* Green on gold needs a ground of its own. */
-:is(.row, .hero) .fr:not(.lead, .out),
+:is(.row, .hero, .batch) .fr:not(.lead, .out),
 .up {
   color: light-dark(#17843a, #8bedab);
   background: light-dark(#f3fff6, #17351f);
@@ -565,7 +568,7 @@ footer p {
   .lh,
   .row {
     display: grid;
-    grid-template-columns: 156px 92px 100px minmax(0, 1fr) 182px 48px;
+    grid-template-columns: 156px 92px 100px minmax(0, 1fr) 182px 74px;
     gap: 0 16px;
     align-items: baseline;
   }
@@ -602,6 +605,9 @@ footer p {
     color: var(--sub);
     text-align: end;
   }
+  .row time span {
+    display: block;
+  }
   .stc {
     display: flex;
     flex-direction: column;
@@ -609,7 +615,7 @@ footer p {
   }
   .nochap .row,
   .nochap .lh {
-    grid-template-columns: 112px 92px 100px minmax(0, 1fr) 182px 48px;
+    grid-template-columns: 112px 92px 100px minmax(0, 1fr) 182px 74px;
   }
 }
 .empty {
@@ -619,7 +625,7 @@ footer p {
 }
 
 /* Paper on the snow */
-:where(.use, .cmp, .stairs, .vs > div, .tried, .form, .drop, .stack, .res) {
+:where(.use, .cmp, .stairs, .vs > div, .tried, .form, .drop, .stack, .res, .batch) {
   background: var(--bg);
   border-radius: 8px;
   box-shadow: 0 2px 0 var(--line);
@@ -1352,6 +1358,87 @@ pre.code {
   }
 }
 
+/* What came when: a line for each chapter, with its time before and after and the places it comes from. */
+.batch {
+  padding: 14px 16px 16px;
+  margin-bottom: 14px;
+}
+.batch h2 {
+  margin: 0;
+  font: 700 21px/1.4 var(--num);
+  font-stretch: 88%;
+}
+.batch p {
+  margin: 0 0 10px;
+  color: var(--sub);
+  font-size: 14px;
+}
+.batch .sum {
+  margin: 4px 0 5px;
+  color: inherit;
+  font-size: 17px;
+}
+.batch .sum .fr {
+  font: 700 21px/1.35 var(--num);
+  font-stretch: 84%;
+}
+.came,
+.came details[open] {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+}
+.came section {
+  padding: 8px 12px 11px;
+  border-radius: 6px;
+  background: var(--tb);
+  box-shadow: inset 0 -3px 0 var(--te);
+}
+.came :is(h3, .fr) {
+  font: 650 17px/1.45 var(--num);
+  font-stretch: 84%;
+}
+.came h3 {
+  margin: 0;
+}
+.came ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.came li a {
+  white-space: nowrap;
+}
+.came small {
+  color: var(--sub);
+}
+.came summary {
+  cursor: pointer;
+  padding-block: 10px;
+}
+@media (max-width: 699px) {
+  .came h3,
+  .came h3 .fr {
+    font-size: 16px;
+  }
+}
+@media (min-width: 900px) {
+  .batch {
+    display: grid;
+    grid-template-columns: 212px minmax(0, 1fr);
+    gap: 0 20px;
+  }
+  .came section {
+    display: grid;
+    grid-template-columns: 350px minmax(0, 1fr);
+    gap: 0 16px;
+    align-items: baseline;
+  }
+}
+
 /* The times of a chapter, and how the official file got there */
 .chead {
   display: flex;
@@ -1408,9 +1495,6 @@ pre.code {
 }
 .stairs li:first-child {
   border: 0;
-}
-.stairs time {
-  white-space: nowrap;
 }
 .stairs span {
   overflow-wrap: anywhere;
@@ -1694,6 +1778,7 @@ fieldset:disabled :is(input, textarea) {
   nav {
     gap: 0 18px;
   }
+  .brand span,
   .trial span {
     display: none;
   }
@@ -1740,6 +1825,7 @@ fieldset:disabled :is(input, textarea) {
     min-width: 44px;
     justify-content: center;
     padding: 0 2px;
+    white-space: nowrap;
   }
   h1 {
     font-size: 25px;
@@ -1779,6 +1865,13 @@ fieldset:disabled :is(input, textarea) {
   .cmp .pick select {
     width: 100%;
     margin: 4px 0 0;
+  }
+}
+@media (max-width: 350px) {
+  nav a {
+    min-width: 0;
+    padding: 0;
+    font-size: 14px;
   }
 }
 @media (pointer: fine) and (min-width: 900px) {

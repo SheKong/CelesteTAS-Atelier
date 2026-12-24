@@ -3,12 +3,13 @@
 import type { Context, Hono } from 'hono'
 import type { Pool } from 'pg'
 import { gunzipSync } from 'node:zlib'
-import type { ChapterPage, HistoryPage, Index, TextPage } from '../next/api.js'
+import type { ChapterPage, HistoryPage, Index, TextPage, Updates } from '../next/api.js'
 import { split, type Reads } from '../next/core.js'
 import { check } from './core.js'
 import {
   CHAPTERS,
   checkOfficial,
+  moment,
   officialText,
   readNames,
   roomsNow,
@@ -17,21 +18,24 @@ import {
   type Fetch,
   type Official,
 } from './next-official.js'
-import type { Brief, Chapter, Detail } from './next-data.js'
-import { GITHUB, chapterView, head, page, type Today, type Track } from './next-view.js'
+import type { Brief, Chapter, Detail, Log } from './next-data.js'
+import { GITHUB, chapterView, head, page, type Times, type Today, type Track } from './next-view.js'
 
 const DAY = 86400e3
 const ABOUT =
   '《蔚蓝》TAS 优化点：做成的改动和线索。每条的完整内容在它的 json 网址。' +
   'status：verified 实机验过，unverified 做成但还没过实机，lead 线索。' +
-  'official.state：unchanged 官方版这几间没变，base_changed 底稿变了，already_has_it 官方已有。' +
+  'official.state：unchanged 官方版这几间没变，base_changed 底稿变了，already_has_it 官方已有' +
+  '（same_find：按键不同，但核过是同样的几帧）。' +
   'chapters 里 state：faster_than_official 收录版比官方版快，leads_only 只有线索，nothing_yet 都没有；' +
-  'fastest 是目前最快的一份，date 和 by 是计时上一次变了的日期和人；' +
+  'fastest 是目前最快的一份，from 是 official 时，date 和 by 是计时上一次变了的时间和人，' +
+  '是 atelier 时，date 是传到这里的时间；' +
   'game_check 是实机验证结果：pass 从头跑到尾、计时对得上，fail 跑过没对上，unknown 还没跑或者判不了。' +
-  '每条 json 的 compare 里，每个版本的原文在 text/<章>/<text>.json，这间房的逐帧路线在 routes/<route>.json。'
+  '每条 json 的 compare 里，每个版本的原文在 text/<章>/<text>.json，这间房的逐帧路线在 routes/<route>.json。' +
+  '每一批传了什么在 updates.json。时间都是 UTC。'
 
 type State = { rev: number; checked: Date | null; head: string | null }
-type Rows = { entries: Brief[]; chapters: Map<string, Chapter>; today: Map<string, Today> }
+type Rows = { entries: Brief[]; chapters: Map<string, Chapter>; today: Map<string, Today>; at: Times }
 
 export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch = fetch) {
   const rows = async <T>(sql: string, values: unknown[] = []) => (await pool.query(sql, values)).rows as T[]
@@ -39,18 +43,32 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
   /* ---------- what every answer needs, kept in memory until something changes ---------- */
   let kept: { rev: number; rows: Promise<Rows>; history: Map<string, Promise<Official>> } | undefined
   async function load(): Promise<Rows> {
-    const [entries, chapters, official] = await Promise.all([
+    const [entries, chapters, official, commits, uploads] = await Promise.all([
       rows<{ brief: Brief }>('select brief from atelier_next.entries'),
       rows<{ d: Chapter }>('select d from atelier_next.chapters'),
       rows<{ chapter: string; now: Omit<Today, 'last'>; last: Today['last'] }>(
         'select chapter,now,steps->-1 as last from atelier_next.official',
       ),
+      rows<{ sha: string; date: string }>(
+        "select v->>3 as sha,v->>0 as date from atelier_next.official,jsonb_array_elements(history->'v') v",
+      ),
+      rows<{ what: string; time: Date }>(
+        `select what,max(time) as time from atelier_next.syncs,
+           jsonb_array_elements_text((d->'entries'->'add')||(d->'files')) what
+         group by what`,
+      ),
     ])
-    const at = (e: Brief) => CHAPTERS.indexOf(e.chapter) * 1e6 + e.order
+    const order = (e: Brief) => CHAPTERS.indexOf(e.chapter) * 1e6 + e.order
+    const made = new Map(commits.map((r) => [r.sha, r.date]))
+    const came = new Map(uploads.map((r) => [r.what, r.time]))
     return {
-      entries: entries.map((r) => r.brief).sort((a, b) => at(a) - at(b)),
+      entries: entries.map((r) => r.brief).sort((a, b) => order(a) - order(b)),
       chapters: new Map(chapters.map((r) => [r.d.id, r.d])),
       today: new Map(official.map((r) => [r.chapter, { ...r.now, last: r.last }])),
+      at: {
+        commit: (sha) => moment(made.get(sha)!),
+        upload: (what) => moment(came.get(what)!.toISOString()),
+      },
     }
   }
   async function site() {
@@ -78,6 +96,7 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
         all.chapters.get(id)!,
         all.today.get(id)!,
         all.entries.filter((e) => e.chapter === id),
+        all.at,
       )
     return { ...all, rev: state.rev, checked: state.checked, head: state.head, history, view }
   }
@@ -130,7 +149,7 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
       count: s.entries.length,
       entries: await Promise.all(
         s.entries.map((e) =>
-          head(origin, e, s.today.get(e.chapter)!, () => s.history(e.chapter), routed.has(e.chapter)),
+          head(origin, e, s.today.get(e.chapter)!, () => s.history(e.chapter), routed.has(e.chapter), s.at),
         ),
       ),
     } satisfies Index)
@@ -152,7 +171,13 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
       id,
       ...view,
       updates: base < 0 ? [] : updatesSince(o, base).filter((u) => u.d || u.rooms.length),
-      steps: o.steps.map(([date, by, frames, change, commit]) => ({ date, by, frames, change, commit })),
+      steps: o.steps.map(([, by, frames, change, commit]) => ({
+        date: s.at.commit(commit),
+        by,
+        frames,
+        change,
+        commit,
+      })),
       rooms_without_route: drawn?.without ?? null,
     } satisfies ChapterPage)
   })
@@ -164,14 +189,32 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
     keep(c, s.rev)
     return c.json({
       id,
-      now: { commit: now.commit, date: now.date, kind: now.kind, frames: now.frames, time: now.time },
-      history,
+      now: {
+        commit: now.commit,
+        date: s.at.commit(now.commit),
+        kind: now.kind,
+        frames: now.frames,
+        time: now.time,
+      },
+      history: { h: history.h, v: history.v.map(([date, ...rest]) => [moment(date), ...rest]) },
       commands: [...new Set([...s.chapters.values()].flatMap((x) => x.commands))].sort(),
       ours: s.chapters.get(id)!.ours[0]?.rooms ?? [],
       entries: s.entries
         .filter((e) => e.chapter === id && e.after)
         .map((e) => ({ id: e.id, before: e.before, after: e.after! })),
     } satisfies HistoryPage)
+  })
+  /** What was uploaded, batch by batch, the newest first. */
+  app.get('/api/next/updates.json', async (c) => {
+    const { rev } = await site()
+    const told = await rows<{ time: Date; log: Log }>(
+      "select time,d->'log' as log from atelier_next.syncs where d ? 'log' order by id desc",
+    )
+    keep(c, rev)
+    return c.json({
+      rev,
+      batches: told.map(({ time, log }) => ({ at: moment(time.toISOString()), ...log })),
+    } satisfies Updates)
   })
   app.get('/api/next/rooms.json', async (c) => {
     const { rev, today } = await site()
@@ -254,7 +297,7 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
         e.chapter,
       ]),
     ])
-    const top = await head(origin, e, o.now, async () => o, tracks.length > 0)
+    const top = await head(origin, e, o.now, async () => o, tracks.length > 0, s.at)
     const others =
       e.status === 'lead'
         ? []

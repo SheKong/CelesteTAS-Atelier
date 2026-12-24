@@ -9,13 +9,16 @@ import {
   type HistoryPage,
   type Index,
   type Page,
+  type Spot,
   type Standing,
   type Status,
   type TextPage,
+  type Updates,
 } from './api.js'
 import { check, flat, rooms, split, strange, whichChapter, type Fingerprint } from './core.js'
 import { mount } from './compare.js'
 import { copy, pad } from './keys.js'
+import { here as local, zone } from './time.js'
 
 const REPOSITORY = 'https://github.com/VampireFlower/CelesteTAS'
 const HOUR = 3600e3
@@ -41,14 +44,18 @@ const byId = (id: string) => all().find((e) => e.id === id)
 /** Added to addresses, so that an answer can be kept until something on the site changes. */
 const rev = () => '?rev=' + INDEX.rev
 
+/* ---------- times, by the clock of this computer ---------- */
+const timed = (at: string, text: string) =>
+  `<time datetime="${at}" title="${local(at).join(' ')}，UTC ${at.slice(0, 19).replace('T', ' ')}">${text}</time>`
+/** Without the year while it is this one. */
+const recent = (day: string) => (day.startsWith(new Date().getFullYear() + '-') ? day.slice(5) : day)
+const day = (at: string) => timed(at, recent(local(at)[0]))
+const date = (at: string) => timed(at, local(at)[0])
+const stamp = (at: string) => timed(at, `<span>${recent(local(at)[0])}</span> <span>${local(at)[1]}</span>`)
+const moment = (at: string) => timed(at, local(at).join(' '))
+const zoned = () => `时间按你这边的时区显示：${zone()}`
+
 /* ---------- small parts ---------- */
-const two = (n: number) => String(n).padStart(2, '0')
-const thisYear = () => String(new Date().getFullYear())
-const day = (d = '') => (d.length === 7 ? `${+d.slice(5)} 月` : d.slice(0, 4) === thisYear() ? d.slice(5) : d)
-function stamp(iso: string) {
-  const d = new Date(iso)
-  return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
-}
 const STATUS: Record<Status, string> = { verified: '实机验过', unverified: '做成，待实机', lead: '线索' }
 const MARK = { already_has_it: '官方已有', base_changed: '底稿变了' }
 type State = 'fast' | 'lead' | 'none'
@@ -70,8 +77,8 @@ const link = (id: string) => {
 }
 /** Sentences come with and without a full stop. */
 const how = (e: Head) => esc(e.how.replace(/。$/, ''))
-/** A date and who it was, when that is known. */
-const when = (date: string, by: string) => date + (by ? `，${signed(by)}` : '')
+/** A time and who it was, when that is known. */
+const when = (time: string, by: string) => time + (by ? `，${signed(by)}` : '')
 /** Keeps the name of a model on one line. */
 const signed = (s: string) =>
   esc(s).replace(/ with ([^、]+)/g, (_, m) => ' with ' + m.replace(/ /g, '&nbsp;'))
@@ -117,7 +124,7 @@ const tabs = (es: Head[], now: Tab, to: string) =>
     const n = es.filter((e) => isIn(e, k)).length
     return `<li><a href="${to}${k === 'all' ? '' : '-' + k}"${at}>${text}<i>${n}</i></a></li>`
   }).join('')}</ul>`
-const HEAD = ['房间', '省几帧', '状态', '怎么省的', '谁', '日期'].map((t) => `<span>${t}</span>`).join('')
+const HEAD = ['房间', '省几帧', '状态', '怎么省的', '谁', '上传时间'].map((t) => `<span>${t}</span>`).join('')
 /** The colour of an entry: what makes a chapter gold is gold, and so on. */
 const tone = (e: Head) =>
   e.official.state === 'already_has_it' ? 'out' : e.status === 'verified' ? 'fast' : 'lead'
@@ -127,16 +134,14 @@ function line(e: Head, inChapter: boolean) {
 <span class="rm">${inChapter ? '' : `<b>${e.chapter}</b> `}${roomList(e.rooms)}${partOf(e)}</span>${saves(e)}
 <span class="how">${gap}${how(e)}</span><span class="meta">
 <span class="stc">${status(e.status)}${marked(e.official)}</span>
-<span class="who">${esc(e.by.join('、'))}</span><time>${day(e.date)}</time></span></a></li>`
+<span class="who">${esc(e.by.join('、'))}</span>${stamp(e.uploaded)}</span></a></li>`
 }
 const list = (es: Head[], inChapter = false) =>
   `<div class="${inChapter ? 'nochap' : ''}"><div class="list"><div class="lh" aria-hidden="true">${HEAD}</div></div>
 <ul class="list more">${es.map((e) => line(e, inChapter)).join('')}</ul></div>`
 /** Newest first. Then what is done, most frames first, then leads, the closest first. */
 const order = (a: Head, b: Head) =>
-  (a.date.length === b.date.length ? b.date.localeCompare(a.date) : 0) ||
-  b.date.slice(0, 7).localeCompare(a.date.slice(0, 7)) ||
-  b.date.length - a.date.length ||
+  b.uploaded.localeCompare(a.uploaded) ||
   +(a.status === 'lead') - +(b.status === 'lead') ||
   (a.status === 'lead' ? a.gap_size! - b.gap_size! : b.frames - a.frames)
 const sorted = (tab: Tab) =>
@@ -202,12 +207,14 @@ const span = (c: Change) => (c.from === c.to ? `第 ${c.from} 行` : `第 ${c.fr
 function alertOf(e: Page) {
   const o = e.official
   if (o.state === 'unchanged') return ''
-  const who = o.commit ? day(o.date) + (o.by ? `（${signed(o.by)}）` : ' ') : ''
+  const who = o.commit ? day(o.date!) + (o.by ? `（${signed(o.by)}）` : ' ') : ''
   if (o.state === 'already_has_it')
     return `<p class="alert has"><b>官方已有。</b>${
       o.same_inputs
         ? `官方版 ${who}已经改成一样的按键，不用再套。`
-        : `官方版 ${who}在这间房自己也省了 ${o.frames} 帧，走法和这里不一样。两种能不能叠起来，还没试过。`
+        : o.same_find
+          ? `官方版 ${who}用另一种按键做出了同样的 ${e.frames} 帧，不用再套。`
+          : `官方版 ${who}在这间房自己也省了 ${o.frames} 帧，走法和这里不一样。两种能不能叠起来，还没试过。`
     }</p>`
   return `<p class="alert"><b>底稿变了。</b>官方版 ${who}改过这间房${
     o.frames && o.frames > 0 ? `，省了 ${o.frames} 帧` : '，没有省帧'
@@ -293,11 +300,12 @@ function card(color: string, label: string, first: string, buttons: string, more
   })
   const lead = e.status === 'lead'
   const facts = [
-    ['状态', status(e.status) + (lead ? '，还没做成' : e.checks?.game ? `，${day(e.checks.game)}` : '')],
-    ['谁', `${esc(e.by.join('、'))}，${day(e.date)}`],
+    ['状态', status(e.status) + (lead ? '，还没做成' : '')],
+    ['谁', esc(e.by.join('、'))],
+    ['上传时间', moment(e.uploaded)],
     [
       '改自',
-      `${ext(e.base.url, `官方版 ${e.base.file}`)}，${e.base.date}${e.base.by ? `（${esc(e.base.by)}）` : ''}`,
+      `${ext(e.base.url, `官方版 ${e.base.file}`)}，${date(e.base.date)}${e.base.by ? `（${esc(e.base.by)}）` : ''}`,
     ],
     ...(e.flag ? [['位置', `${esc(e.flag)}附近`]] : []),
     ...(lines.length ? [['在哪几行', lines.join('，')]] : []),
@@ -338,6 +346,7 @@ ${
     after() {
       comparer = mount($('#cmp'), e.compare, {
         chapter: e.chapter,
+        base: e.base.date,
         room: e.compare.find((r) => slug(r.room) === view.at)?.room,
         a: view.a,
         b: view.b,
@@ -394,7 +403,6 @@ async function chapter(id: string, tab: Tab, whole: boolean): Promise<Html> {
   const line = (title: string, v: { time: string; frames: number }, tail: string, file: string, s = '') =>
     `<div${s && ` data-s="${s}"`}><dt>${title}</dt><dd><span class="n">${v.time}</span><span class="sub">${v.frames} 帧</span></dd><p>${tail}</p><dd>${file}</dd></div>`
   const official = ext(o.url, `去看 ${id}.tas`)
-  const result = [best.checked, why(c)].filter(Boolean).join('，')
   const steps = [...c.steps].reverse()
   const shown = steps.slice(0, whole ? steps.length : 24)
   const scale = ruler(shown.flatMap((s) => [s.frames, s.frames - s.change]))
@@ -434,7 +442,7 @@ ${
 <dl class="vs">${line(
       '目前最快',
       best,
-      `来自${ours ? '收录版' : '官方版'}，最近更新 ${when(best.date, best.by)}。<br>实机验证结果 ${checked(best.game_check)} ${result}`,
+      `来自${ours ? '收录版' : '官方版'}，最近更新 ${when(moment(best.date), best.by)}。<br>实机验证结果 ${checked(best.game_check)} ${why(c)}`,
       ours ? `<a class="btn main" href="${esc(here(best.file))}" download>下载 ${id}.tas</a>` : official,
       state(id),
     )}${
@@ -442,25 +450,25 @@ ${
         ? line(
             '官方版',
             o,
-            `最近更新 ${when(o.date, o.by)}。${o.updated !== o.date ? `${o.updated} 又改过一次，计时没变。` : ''}`,
+            `最近更新 ${when(moment(o.date), o.by)}。${o.updated !== o.date ? `${date(o.updated)} 又改过一次，计时没变。` : ''}`,
             official,
           )
         : ''
     }</dl>
 <p class="sub">都是${o.timing}。${
       ours
-        ? `收录版是官方版（${best.made_on.date} 的）加上上面做成的改动${best.needs.length ? `，要和官方的 ${best.needs.join('、')} 放在一起` : ''}。`
+        ? `收录版是官方版（${date(best.made_on.date)} 的）加上上面做成的改动${best.needs.length ? `，要和官方的 ${best.needs.join('、')} 放在一起` : ''}。`
         : ''
     }</p>
 <h2>官方TAS更新记录</h2>
 <p class="sub">只列计时变了的更新，最新的在上。条越长越慢，${scale.from ? `从 ${scale.from} 帧画起` : '从 0 画起'}，绿的一截是那次省掉的。提交里没写是谁省的，就写提交的人。${
-      c.steps[0].date > '2019' ? `文件里从 ${c.steps[0].date} 起才写计时，更早的看不出。` : ''
+      c.steps[0].date > '2019' ? `文件里从 ${date(c.steps[0].date)} 起才写计时，更早的看不出。` : ''
     }</p>
 <ol class="stairs">${shown
       .map((s) => {
         const change = s.change ? `${s.change < 0 ? '-' : '+'}${Math.abs(s.change)}f` : ''
         const saved = Math.max(0, -s.change)
-        return `<li><time>${s.date}</time><span>${signed(s.by)}</span><span class="fr${s.change > 0 ? ' slow' : ''}">${change}</span><span class="n">${s.frames}</span><i class="bar"><i style="width:${scale.at(s.frames)}"></i>${saved ? `<i style="width:${scale.at(scale.from + saved)}"></i>` : ''}</i></li>`
+        return `<li>${date(s.date)}<span>${signed(s.by)}</span><span class="fr${s.change > 0 ? ' slow' : ''}">${change}</span><span class="n">${s.frames}</span><i class="bar"><i style="width:${scale.at(s.frames)}"></i>${saved ? `<i style="width:${scale.at(scale.from + saved)}"></i>` : ''}</i></li>`
       })
       .join('')}</ol>
 ${steps.length > shown.length ? `<p class="after"><button data-act="more">显示全部 ${steps.length} 次</button></p>` : ''}
@@ -471,6 +479,7 @@ ${steps.length > shown.length ? `<p class="after"><button data-act="more">显示
 /* ---------- every chapter's time ---------- */
 const lookedAt = () =>
   `${INDEX.maybe_outdated ? '<b>可能已经过时。</b>' : ''}上次查官方仓库：${stamp(INDEX.official_checked)}`
+const footer = () => `${lookedAt()}。${zoned()}。`
 function records(): Html {
   const row = (id: string) => {
     const c = INDEX.chapters[id]
@@ -482,7 +491,7 @@ function records(): Html {
 <td class="a"><span class="n">${best.time}</span> <span class="sub r">${best.frames} 帧</span></td>
 <td class="b">${ours ? '<b>收录版</b>' : '<span class="sub">官方版</span>'}</td>
 <td class="c${ours ? '' : ' same'}" data-l="官方版">${ours ? `<span class="n">${c.official.time}</span>` : '<span class="sub">同左</span>'}</td>
-<td class="d" data-l="最近更新">${when(best.date, best.by)}${say.length ? `<br><span class="why">${say.join('<br>')}</span>` : ''}</td>
+<td class="d" data-l="最近更新">${when(date(best.date), best.by)}${say.length ? `<br><span class="why">${say.join('<br>')}</span>` : ''}</td>
 <td class="e" data-l="实机验证结果">${checked(best.game_check)}${why(c) ? ` <span class="why">${why(c)}</span>` : ''}</td>
 <td class="f">${ours ? `<a href="${esc(here(best.file))}" download aria-label="下载 ${id}.tas">下载</a>` : ext(c.official.url, '官方文件')}</td></tr>`
   }
@@ -500,7 +509,67 @@ function records(): Html {
     html: `<p class="${INDEX.maybe_outdated ? 'alert' : 'sub'}">${lookedAt()}。有人打开网站时会顺手查，一小时最多查一次。</p>
 <p class="ckkey">${(['pass', 'fail', 'unknown'] as const).map((k) => `<span>${checked(k)} ${CHECK[k][2]}</span>`).join('')}</p>
 <table class="tt recs"><thead><tr>${titles.map((t) => `<th scope="col">${t}</th>`).join('')}</tr></thead>${groups.map((g) => `<tbody>${g}</tbody>`).join('')}</table>
-<p class="sub after">${byFile.join('、')} 的官方文件写的是 FileTime（存档的总计时），其余写的是 ChapterTime（本章计时），两种不能互相比。1 帧是 0.017 秒。最近更新写的是计时上一次变了的日期和人。</p>`,
+<p class="sub after">${byFile.join('、')} 的官方文件写的是 FileTime（存档的总计时），其余写的是 ChapterTime（本章计时），两种不能互相比。1 帧是 0.017 秒。最近更新：官方版写的是计时上一次变了的日期和人，收录版写的是这份传上来的日期和人。</p>`,
+  }
+}
+
+/* ---------- what came when ---------- */
+type Batch = Updates['batches'][number]
+/** Written the way optimizers write to each other: the chapter with its time before and after, then each place. */
+function batch(b: Batch) {
+  const lead = (e: Spot) => e.status === 'lead'
+  const at = (e: Spot) => {
+    const text = `[${esc(e.rooms.join('、') + (e.flag ? `，${e.flag}` : e.part ? ' ' + e.part : ''))}]`
+    return byId(e.id) ? `<a href="#${e.id}">${text}</a>` : text
+  }
+  const saves = (n: number) => `<span class="fr">${n < 0 ? '+' : '-'}${Math.abs(n)}f</span>`
+  const each = (list: Spot[], text: (e: Spot) => string) => list.map((e) => `<li>${text(e)}</li>`).join('')
+  const line = (color: State | 'out', head: string, places: string) =>
+    `<section data-s="${color}"><h3>${head}</h3><ul>${places}</ul></section>`
+  const name = (c: string) => `<a href="#c-${c.toLowerCase()}">${c}</a>`
+
+  const done = b.add.filter((e) => !lead(e))
+  const leads = b.add.filter(lead)
+  const [better, same] = [true, false].map((is) => b.change.filter((e) => (e.was !== e.frames) === is))
+  /** Who found it, when that is not who uploaded it. */
+  const who = (e: Spot) => {
+    const by = e.by.join('、')
+    return `${e.apart ? '（官方已有）' : ''}${by === b.by ? '' : ` <small>${signed(by)}</small>`}`
+  }
+  const news = CHAPTERS.map((c) => {
+    const of = <T extends { chapter: string }>(list: T[]) => list.filter((e) => e.chapter === c)
+    const places = [
+      each(of(done), (e) => `${saves(e.frames)} ${at(e)}${who(e)}`),
+      each(of(better), (e) => `${saves(e.frames)} ${at(e)}（原来 -${(e as (typeof better)[0]).was}f）`),
+      each(of(b.gone), (e) => `去掉 ${at(e)}（-${e.frames}f）`),
+      of(same).length ? `<li>换了按键，帧数不变：${of(same).map(at).join(' ')}</li>` : '',
+    ].join('')
+    const [f] = of(b.files)
+    if (!f) return places && line('out', name(c), places)
+    const times = [f.was, f.now].map((t) => `${t.time}(${t.frames})`).join(' -> ')
+    return line('fast', `${saves(f.was.frames - f.now.frames)} ${name(c)} ${times}`, places)
+  })
+  const open = CHAPTERS.map((c) => {
+    const mine = leads.filter((e) => e.chapter === c)
+    return mine.length
+      ? line(
+          'lead',
+          name(c),
+          each(mine, (e) => `可能省 ${e.frames}f ${at(e)}${who(e)}`),
+        )
+      : ''
+  })
+  const total = b.files.reduce((n, f) => n + f.was.frames - f.now.frames, 0)
+  return `<section class="batch"><div><h2>${moment(b.at)}</h2><p class="sum">总 ${saves(total)}</p><p>上传者 ${signed(b.by)}</p></div><div class="came">${news.join('')}${
+    leads.length ? `<details><summary>线索 ${leads.length} 条</summary>${open.join('')}</details>` : ''
+  }</div></section>`
+}
+async function updates(): Promise<Html> {
+  const { batches } = await get<Updates>('updates.json' + rev())
+  return {
+    title: '更新记录',
+    head: `<h1>更新记录</h1><p>每一批是谁、什么时候传上来的。${zoned()}。</p>`,
+    html: batches.map(batch).join('') || empty('还没有记录', '下一批传上来以后，这里会写。'),
   }
 }
 
@@ -601,11 +670,10 @@ async function examine(text: string, file: string) {
               ...way,
               id: 'official',
               name: '官方版',
-              short: '官方版',
               raw: was.get(r.id)!.raw,
               first: was.get(r.id)!.line,
             },
-            { ...way, id: 'new', name: '你这份', short: '你这份', raw: r.raw, first: r.line },
+            { ...way, id: 'new', name: '你这份', raw: r.raw, first: r.line },
           ],
         })),
         { chapter: id, fresh: true },
@@ -657,7 +725,7 @@ function verdict(
       : `${mine.length > 1 ? '这几间' : '这间'}官方后来没动过，把你的按键搬到现在的官方版就行。`
     return [
       `<h2>${id}，改的不是现在的官方版</h2>
-<p>你是在 <b>${base.date}</b> 的官方版上改的，现在的官方版是 <b>${h.now.date}</b>，中间官方又改过 ${k.moved.length} 间：${few(k.moved, 10)}。</p>
+<p>你是在 <b>${date(base.date)}</b> 的官方版上改的，现在的官方版是 <b>${date(h.now.date)}</b>，中间官方又改过 ${k.moved.length} 间：${few(k.moved, 10)}。</p>
 ${mine.length ? `<p>${changed}${gain > 0 ? `比你改的那一版快 ${gain} 帧。` : ''}${move}</p>` : '<p>你自己没有改动，这就是那时候的官方版。</p>'}
 ${know ? `<p>${know}</p>` : ''}
 ${t && k.saved! < 0 ? `<p class="sub">整份 ${t.time}，比现在的官方版 ${h.now.time} 慢，是因为改的那一版旧。</p>` : ''}
@@ -702,10 +770,11 @@ function forAI(): Html {
       url(`${e.id}.json`),
     ],
     ['一章：官方版每次变快、整份 .tas 的下载网址', url(`chapters/${e.chapter.toLowerCase()}.json`)],
+    ['每一批是什么时候传上来的，带来了什么', url('updates.json')],
   ]
   return {
     title: '给 AI',
-    head: `<h1>给 AI</h1><p>页面上看得到的，都有一份同样内容的 JSON。不用登录，直接取。</p>`,
+    head: `<h1>给 AI</h1><p>页面上看得到的，都有一份同样内容的 JSON。不用登录，直接取。里面的时间都是 UTC。</p>`,
     html: `<table class="tt stack"><thead><tr><th scope="col">要什么</th><th scope="col">网址</th></tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>
 <h2>给 AI 的一句话</h2><p>可以直接把这句发给它：</p>
 <pre class="code" id="prompt">打开 ${api}index.json，找出 ${e.chapter} 里 status 是 verified、official.state 是 unchanged 的条目，再逐个打开它们的 json 网址，按 changes 把 ${e.chapter}.tas 改好。</pre>
@@ -741,6 +810,7 @@ function where(): Where {
   const tab = (s?: string) => (s ?? 'all') as Tab
   if (h === 'home' || h === 'main') return { page: 'home', make: home }
   if (h === 'records') return { page: 'records', make: records }
+  if (h === 'updates') return { page: 'updates', make: updates }
   if (h === 'archive') return { page: 'archive', make: archive }
   if (h === 'ai') return { page: 'ai', make: forAI }
   if (h === 'submit' || h === 'submit-lead') return { page: 'submit', make: () => submit(h !== 'submit') }
@@ -805,7 +875,7 @@ async function show(keep = false) {
   for (const a of document.querySelectorAll('nav a'))
     if (a.getAttribute('href') === '#' + (nav ?? page)) a.setAttribute('aria-current', 'page')
     else a.removeAttribute('aria-current')
-  $('#checked').innerHTML = lookedAt() + '。'
+  $('#checked').innerHTML = footer()
   q.after?.()
   const again = isNew && page === kind && from
   const filter = again && main.querySelector<HTMLElement>(`.tabs a[href="${CSS.escape(from)}"]`)
@@ -894,6 +964,6 @@ async function start() {
     if (kind !== 'submit') await show(true)
   } else INDEX.official_checked = answer.checked
   INDEX.maybe_outdated = Date.now() - Date.parse(INDEX.official_checked) > 24 * HOUR
-  $('#checked').innerHTML = lookedAt() + '。'
+  $('#checked').innerHTML = footer()
 }
 void start()

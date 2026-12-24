@@ -4,6 +4,7 @@ import { chapterState, fastest, gameCheck, mark, roomOf, type GameCheck, type Ve
 import type { ChapterView, Head, OurFile, Page, RoomWays, Standing, Way } from '../next/api.js'
 import {
   REPOSITORY,
+  moment,
   roomsNow,
   updatesSince,
   versionOf,
@@ -17,6 +18,8 @@ export const GITHUB = 'https://github.com/' + REPOSITORY
 /** Today's official version, with the last change of its timing. */
 export type Today = Now & { last: Step }
 export type Track = TrackInfo & { sha: string }
+/** In UTC: when an official commit was made, and when an entry or a file came to this site. */
+export type Times = { commit: (sha: string) => string; upload: (what: string) => string }
 
 const STATE: Record<ReturnType<typeof chapterState>, ChapterView['state']> = {
   fast: 'faster_than_official',
@@ -31,7 +34,13 @@ const CHECK: Record<GameCheck, ChapterView['fastest']['game_check']> = {
 export const fileUrl = (origin: string, f: { sha: string; name: string }) =>
   `${origin}/api/next/files/${f.sha.slice(0, 12)}/${encodeURIComponent(f.name)}`
 
-export function chapterView(origin: string, chapter: Chapter, now: Today, entries: Brief[]): ChapterView {
+export function chapterView(
+  origin: string,
+  chapter: Chapter,
+  now: Today,
+  entries: Brief[],
+  at: Times,
+): ChapterView {
   type Candidate = Version & { own?: Ours }
   const versions: Candidate[] = [
     { ...now, src: 'official', real: true },
@@ -39,7 +48,7 @@ export function chapterView(origin: string, chapter: Chapter, now: Today, entrie
       ...own,
       src: 'atelier',
       kind: own.timing,
-      real: !!own.game,
+      real: own.game,
       base: { sig: own.base.sig },
       own,
     })),
@@ -49,10 +58,10 @@ export function chapterView(origin: string, chapter: Chapter, now: Today, entrie
     time: now.time,
     frames: now.frames,
     timing: now.kind,
-    date: now.last[0],
+    date: at.commit(now.last[4]),
     by: now.last[1],
     commit: now.commit,
-    updated: now.date,
+    updated: at.commit(now.commit),
     url: `${GITHUB}/blob/HEAD/${chapter.id}.tas`,
     history: `${GITHUB}/commits/HEAD/${chapter.id}.tas`,
   }
@@ -60,24 +69,21 @@ export function chapterView(origin: string, chapter: Chapter, now: Today, entrie
     time: own!.time,
     frames: own!.frames,
     timing: own!.timing,
-    date: own!.date,
+    date: at.upload(own!.sha),
     by: own!.by,
     file: fileUrl(origin, own!),
     needs: own!.reads,
     made_on: { commit: own!.base.commit, date: own!.base.date },
   })
   const { own } = f.best
-  /** The run in the real game was of this very version. */
   const { tested } = chapter
-  const ran = own ? !!own.game : tested.sig === now.sig
   return {
     state: STATE[chapterState(versions, entries)],
     faster_by: f.official.frames - f.best.frames,
     fastest: {
       ...(own ? { from: 'atelier', ...file(f.best) } : { from: 'official', ...official }),
-      game_check: CHECK[gameCheck(chapter.tested, f.best)],
-      checked: (ran && (own ? own.game : tested.date)) || null,
-      note: (!own && ran && tested.note) || null,
+      game_check: CHECK[gameCheck(tested, f.best)],
+      note: (!own && tested.sig === now.sig && tested.note) || null,
     },
     official,
     behind: f.behind,
@@ -94,7 +100,8 @@ export async function standing(e: Brief, now: Now, history: () => Promise<Offici
   const m = mark(e, rooms, updatesSince(o, versionOf(o, e.base.text)))!
   return {
     state: m.kind === 'has' ? 'already_has_it' : 'base_changed',
-    same_inputs: m.kind === 'has' && m.same,
+    same_inputs: !!m.same,
+    same_find: !!m.told,
     commit: m.update?.commit,
     date: m.update?.date,
     by: m.update?.who,
@@ -107,6 +114,7 @@ export async function head(
   now: Now,
   history: () => Promise<Official>,
   route: boolean,
+  at: Times,
 ): Promise<Head> {
   const { file, commit, date, by, time, frames, timing, text } = e.base
   return {
@@ -118,7 +126,7 @@ export async function head(
     status: e.status,
     how: e.how,
     by: e.by,
-    date: e.date,
+    uploaded: at.upload(e.id),
     ...(e.status === 'lead'
       ? { gap: e.gap, gap_size: e.gap_size }
       : { alone: e.alone ?? null, with: e.with ?? [] }),
@@ -197,7 +205,6 @@ export function page(
     flag: e.flag,
     alone_note: e.alone_note,
     checked_with: e.checked_with ?? [],
-    checks: e.checks,
     changes: e.blocks!.map((b) => {
       const by = moved(b.room)
       return { ...b, from: b.from + (by ?? 0), to: b.to + (by ?? 0), fits_official_now: by !== null }
@@ -241,19 +248,18 @@ export function ways(
     else if (routeOf(text) || !routeOf(v[way.shown][6])) way.shown = i
   })
   const out: Way[] = []
-  const official = (id: string, name: string, short: string, way: Seen, lines?: Way['lines']) => {
+  const official = (id: string, name: string, way: Seen, lines?: Way['lines']) => {
     const [date, by, , commit] = v[way.first]
     const [, , , shown, , , text] = v[way.shown]
     out.push({
       id,
       name,
-      short,
       source: 'official',
       text: shown,
       hash: way.hash,
       lines,
       commit,
-      date: date.slice(0, 10),
+      date: moment(date),
       by,
       route: routeOf(text),
     })
@@ -261,38 +267,32 @@ export function ways(
   const today = o.now.rooms.find(([id]) => id === room)
   const before = new Map(e.before).get(room)
   const now = today && seen.get(today[1])
-  if (now) official('official', '官方版（现在的）', '官方版', now, [today[2], today[3], today[4]])
-  if (before !== undefined && before !== today?.[1] && seen.has(before)) {
-    const short = `官方版 ${e.base.date.slice(5)}`
-    official('base', short + '（底稿）', short, seen.get(before)!, e.places[room])
-  }
+  if (now) official('official', '官方版（现在的）', now, [today[2], today[3], today[4]])
+  if (before !== undefined && before !== today?.[1] && seen.has(before))
+    official('base', '官方版（底稿）', seen.get(before)!, e.places[room])
   if (e.status !== 'lead') {
     const after = new Map(e.after).get(room)
     const mine = new Map(ours?.rooms).get(room)
     // Our file no longer has the change once it was built on an official version with one of its own.
     const kept = mine !== undefined && !(mine === today?.[1] && after !== mine)
     const add = (name: string, text: string, hash: string) =>
-      out.push({ id: 'new', name, short: name, source: 'atelier', text, hash, route: routeOf(text) })
+      out.push({ id: 'new', name, source: 'atelier', text, hash, route: routeOf(text) })
     if (kept) add('收录版', ours!.sha.slice(0, 12), mine)
     else if (e.download && after !== undefined) add('这处的改法', e.download.sha.slice(0, 12), after)
   }
   const older = [...seen.values()]
     .filter((way) => way.hash !== today?.[1] && way.hash !== before)
     .sort((a, b) => b.first - a.first)
-  const names = new Set<string>()
   const days = new Map<string, number>()
   let plain = 0
   for (const way of older) {
     // All that can be drawn, and the last few of the rest.
     if (!routeOf(v[way.shown][6]) && ++plain > 6) continue
-    const date = v[way.first][0].slice(0, 10)
-    const nth = (days.get(date) ?? 0) + 1
-    days.set(date, nth)
-    const month = date.slice(0, 7)
-    const when = !names.has(month) ? month : nth === 1 || !names.has(date) ? date : `${date}（${nth}）`
-    names.add(when)
-    const id = 'y' + date.replaceAll('-', '').slice(2) + (nth > 1 ? `n${nth}` : '')
-    official(id, `旧版 ${when}`, `${when} 旧版`, way)
+    // Addresses hold this, so it is the day as it is written in the history, whoever looks at it.
+    const day = v[way.first][0].slice(2, 10).replaceAll('-', '')
+    const nth = (days.get(day) ?? 0) + 1
+    days.set(day, nth)
+    official(`y${day}${nth > 1 ? `n${nth}` : ''}`, '旧版', way)
   }
   return out
 }

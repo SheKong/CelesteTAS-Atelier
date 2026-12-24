@@ -1,6 +1,7 @@
 // Compares the rows worked out from the folder with what the database has, and writes the difference.
 import type { Pool } from 'pg'
-import type { Brief, Chapter, Detail, Entry } from '../server/next-data.js'
+import type { Spot } from '../next/api.js'
+import type { Brief, Chapter, Detail, Entry, Log } from '../server/next-data.js'
 import { CHAPTERS, saveOfficial, type Official } from '../server/next-official.js'
 import { Refused, type Rows } from './next-build.js'
 
@@ -15,16 +16,18 @@ const plain = (o: unknown): string =>
       : v,
   )
 const brief = (e: Entry): Brief => {
-  const { id, chapter, rooms, part, order, frames, status, how, by, date, base, before, after } = e
-  const { alone, with: others, gap, gap_size } = e
-  const all = { id, chapter, rooms, part, order, frames, status, how, by, date, base, before, after }
+  const { id, chapter, rooms, part, order, frames, status, how, by, base, before, after } = e
+  const { taken, alone, with: others, gap, gap_size } = e
+  const all = { id, chapter, rooms, part, order, frames, status, how, by, base, before, after, taken }
   return { ...all, alone, with: others, gap, gap_size }
 }
 const detail = (e: Entry): Detail => {
-  const { detail, flag, alone_note, checked_with, checks, blocks, places, starts, download, tried, sure } = e
-  return { detail, flag, alone_note, checked_with, checks, blocks, places, starts, download, tried, sure }
+  const { detail, flag, alone_note, checked_with, blocks, places, starts, download, tried, sure } = e
+  return { detail, flag, alone_note, checked_with, blocks, places, starts, download, tried, sure }
 }
 const NAMES: Record<string, string> = {
+  rooms: '房间',
+  status: '状态',
   how: '说明',
   by: '署名',
   frames: '帧数',
@@ -37,12 +40,13 @@ const NAMES: Record<string, string> = {
   before: '底稿',
   base: '底稿',
   places: '底稿',
+  taken: '官方已有',
   download: '下载的文件',
   alone: '能不能单独用',
   alone_note: '能不能单独用',
   with: '要和谁一起用',
   checks: '核对日期',
-  date: '日期',
+  date: '找到的日期',
   detail: '说明',
   starts: '从哪一行开始',
   gap: '还差多少',
@@ -123,6 +127,38 @@ export function plan(rows: Rows, have: Stored, seeds: string[]) {
 }
 export type Plan = ReturnType<typeof plan>
 
+const keysOf = (e: Entry) => e.blocks?.map((b) => b.new) ?? []
+/** What visitors are told about a sync. */
+export function log(p: Plan, rows: Rows, have: Stored, remove = false): Log {
+  const entries = new Map(rows.entries.map((e) => [e.id, e]))
+  const chapters = new Map(rows.chapters.map((c) => [c.id, c]))
+  const spots = (ids: string[], all: Map<string, Entry>, files: Map<string, Chapter>) =>
+    ids
+      .map((id) => all.get(id)!)
+      .sort((a, b) => CHAPTERS.indexOf(a.chapter) - CHAPTERS.indexOf(b.chapter) || a.order - b.order)
+      .map(({ id, chapter, rooms, part, flag, frames, status, by, base }): Spot => {
+        const apart = status !== 'lead' && base.text !== files.get(chapter)?.ours[0]?.base.text
+        return { id, chapter, rooms, part, flag, frames, status, by, ...(apart && { apart }) }
+      })
+  const other = (id: string) => plain(keysOf(have.entries.get(id)!)) !== plain(keysOf(entries.get(id)!))
+  return {
+    by: rows.uploader,
+    add: spots(p.entries.add, entries, chapters),
+    change: spots(p.entries.change.filter(other), entries, chapters).map((e) => ({
+      ...e,
+      was: have.entries.get(e.id)!.frames,
+    })),
+    gone: spots(remove ? p.entries.gone : [], have.entries, have.chapters),
+    files: rows.chapters.flatMap(({ id, ours: [file] }) => {
+      const [old] = have.chapters.get(id)?.ours ?? []
+      if (!file || file.frames === old?.frames) return []
+      const { base } = rows.entries.find((e) => e.chapter === id && e.base.text === file.base.text)!
+      const time = ({ time, frames }: { time: string; frames: number }) => ({ time, frames })
+      return [{ chapter: id, was: time(old && old.frames < base.frames ? old : base), now: time(file) }]
+    }),
+  }
+}
+
 /** The plan in words, a line for each thing that would change. */
 export function describe(p: Plan, rows: Rows, have: Stored, remove = false) {
   const out: string[] = []
@@ -138,12 +174,21 @@ export function describe(p: Plan, rows: Rows, have: Stored, remove = false) {
     const done = add.filter((id) => entry.get(id)!.status !== 'lead').length
     out.push(`  新增的里面，做成的 ${done} 处，线索 ${add.length - done} 条`)
   } else for (const id of add) out.push(`  + ${id}：${line(entry.get(id)!)}`)
+  if (change.length) out.push('  改的都是原来那几处，网址不变：')
   for (const id of change) {
     const [was, e] = [have.entries.get(id)!, entry.get(id)!]
-    out.push(`  ~ ${id}：${differ(was, { ...brief(e), ...detail(e) })}`)
+    const [before, now] = [was, e].map((x) => keysOf(x).flat())
+    const keys = plain(before) === plain(now) ? '' : `（按键原来 ${before.length} 行，现在 ${now.length} 行）`
+    out.push(`  ~ ${id}：${differ(was, { ...brief(e), ...detail(e) })}${keys}`)
     if (was.how !== e.how) out.push(`      现在写成：${e.how}`)
   }
-  for (const id of gone) out.push(`  ${remove ? '-' : '?'} ${id}：${line(have.entries.get(id)!)}`)
+  for (const id of gone) {
+    const e = have.entries.get(id)!
+    const near = (x: Entry) => x.chapter === e.chapter && x.rooms.some((r) => e.rooms.includes(r))
+    const next = add.find((k) => entry.get(k)!.status !== 'lead' && near(entry.get(k)!))
+    const other = next ? `（同一间房新增了 ${next}，没认成同一处）` : ''
+    out.push(`  ${remove ? '-' : '?'} ${id}：${line(e)}${other}`)
+  }
   const chapter = new Map(rows.chapters.map((c) => [c.id, c]))
   const time = (c: Chapter) => (c.ours[0] ? `收录版 ${c.ours[0].time}（${c.ours[0].frames}）` : '没有收录版')
   out.push(`各章：新增 ${p.chapters.add.length}，改 ${p.chapters.change.length}`)
@@ -170,7 +215,7 @@ export const total = (p: Plan, remove = false) =>
     0,
   )
 
-export async function write(db: Pool, p: Plan, rows: Rows, seeds: Seeds, remove = false) {
+export async function write(db: Pool, p: Plan, rows: Rows, have: Stored, seeds: Seeds, remove = false) {
   const sql = await db.connect()
   const batches = <T>(list: T[], size: number) =>
     Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size))
@@ -234,7 +279,17 @@ export async function write(db: Pool, p: Plan, rows: Rows, seeds: Seeds, remove 
     }
     await sql.query('update atelier_next.state set rev=rev+1,synced=now()')
     const { entries, chapters, files, tracks, maps: m } = p
-    const note = { entries, chapters, files: files.add, tracks: tracks.add, maps: m.add.length, remove }
+    const news = log(p, rows, have, remove)
+    const told = [news.add, news.change, news.gone, news.files].some((list) => list.length)
+    const note = {
+      entries,
+      chapters,
+      files: files.add,
+      tracks: tracks.add,
+      maps: m.add.length,
+      remove,
+      ...(told && { log: news }),
+    }
     await sql.query('insert into atelier_next.syncs(d) values ($1)', [JSON.stringify(note)])
     await sql.query('commit')
   } catch (e) {

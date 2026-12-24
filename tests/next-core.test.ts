@@ -17,9 +17,11 @@ import {
   type Version,
 } from '../next/core.js'
 import { action, fromText, match } from '../next/keys.js'
+import { here, zone } from '../next/time.js'
+import { sameAs } from '../scripts/next-build.js'
 import { apply, diff, whole } from '../scripts/next-diff.js'
 import { cut, type Track } from '../scripts/next-routes.js'
-import { CHAPTERS } from '../server/next-official.js'
+import { CHAPTERS, moment } from '../server/next-official.js'
 import { change, world } from './next-world.js'
 
 const eq: (a: unknown, b: unknown, why?: string) => void = assert.deepEqual
@@ -92,11 +94,14 @@ test('what an official update means for a change', () => {
   ]
   eq(mark(change, now('old'), [update(-5, ['a'])]), null, 'another room')
   const same = mark(change, now('ours'), [update(-3, ['b'])])!
-  eq([same.kind, same.kind === 'has' && same.same], ['has', true], 'the same keys')
+  eq([same.kind, same.same], ['has', true], 'the same keys')
   const own = mark(change, now('z'), [update(-3, ['b'])])!
-  eq([own.kind, own.kind === 'has' && own.same], ['has', false], 'saved as much there, another way')
+  eq([own.kind, own.same], ['has', undefined], 'saved as much there, another way')
   eq(mark(change, now('z'), [update(0, ['b'])])!.kind, 'moved', 'rewritten without saving')
   eq(mark(change, now('z'), [update(-9, ['a', 'b'])])!.kind, 'moved', 'not only this room')
+  const found = { ...update(-3, ['a', 'b']), commit: 'c1' }
+  const told = mark({ ...change, taken: 'c1' }, now('z'), [found, update(0, ['b'])])!
+  eq([told.kind, told.told, told.update], ['has', true, found], 'somebody looked into it')
 })
 
 const lines = (text: string) => split(text).map((l, i) => [l, 'x.tas', i + 1] as [string, string, number])
@@ -148,11 +153,63 @@ test('a file handed in is compared with the version it was made from', async () 
   const mine = check(change(text, [[line, ['1,R', line]]], 2), now, chapters['1A'].history, {})
   eq([mine.current, mine.yours.map((r) => r.id), mine.saved], [true, ['r-01'], 2])
   const late = check(change(old, [[line, ['1,R', line]]], 2), now, chapters['1A'].history, {})
-  eq([late.current, late.base!.date, late.yours.map((r) => r.id)], [false, '2030-01-01', ['r-01']])
+  eq([late.current, late.base!.date, late.yours.map((r) => r.id)], [false, '2030-01-01T12:00:00Z', ['r-01']])
   eq(late.moved, ['r-02'], 'the room the official version changed later')
   for (const bad of ['', 'hello', '1,R\n2,L\n', '#lvl_zz\n 10,R\n'])
     eq(whichChapter(rooms(lines(bad)), known), null)
   eq(strange(['  10,R', 'EvalLua, x = 1', '#note', 'Read,5S'], ['read']), [[2, 'EvalLua, x = 1']])
+})
+
+test('times are kept in UTC and shown by the clock of the reader', () => {
+  eq(moment('2030-01-05T15:12:17-07:00'), '2030-01-05T22:12:17Z')
+  // Without an offset it is what a clock in the eastern US said: in winter, in summer, around the change.
+  eq(moment('2030-01-05T16:04:11'), '2030-01-05T21:04:11Z')
+  eq(moment('2030-07-01T00:30:00'), '2030-07-01T04:30:00Z')
+  eq(moment('2030-03-10T01:59:59'), '2030-03-10T06:59:59Z')
+  eq(moment('2030-03-10T03:00:00'), '2030-03-10T07:00:00Z')
+  eq(moment('2030-11-03T02:00:00'), '2030-11-03T07:00:00Z')
+  const { TZ } = process.env
+  const at = '2030-01-05T04:30:07Z'
+  for (const [place, day, time, away] of [
+    ['America/New_York', '2030-01-04', '23:30:07', 'UTC−5'],
+    ['Asia/Shanghai', '2030-01-05', '12:30:07', 'UTC+8'],
+    ['Asia/Kathmandu', '2030-01-05', '10:15:07', 'UTC+5:45'],
+    ['UTC', '2030-01-05', '04:30:07', 'UTC+0'],
+  ]) {
+    process.env.TZ = place
+    eq(here(at), [day, time], place)
+    assert.ok(zone(new Date(at)).endsWith(away), zone(new Date(at)))
+  }
+  if (TZ === undefined) delete process.env.TZ
+  else process.env.TZ = TZ
+})
+
+test('a place is recognised by where it is, whatever is pressed there now', () => {
+  const spot = (rooms: string, frames: number, keys: string, part?: string) => ({
+    rooms: rooms.split(' '),
+    part,
+    frames,
+    after: rooms.split(' ').map((r): Fingerprint => [r, keys]),
+  })
+  const before = [
+    { id: 'one', ...spot('a', 1, 'k1') },
+    { id: 'two-1', ...spot('b', 2, 'k2', '前一处') },
+    { id: 'two-2', ...spot('b', 1, 'k3', '后一处') },
+    { id: 'wide', ...spot('c d', 1, 'k4') },
+  ]
+  eq(sameAs([spot('a', 1, 'n1')], before), ['one'], 'other keys')
+  eq(sameAs([spot('a', 3, 'n1')], before), ['one'], 'better keys')
+  eq(sameAs([spot('b', 1, 'n3', '后一处'), spot('b', 2, 'n2', '前一处')], before), ['two-2', 'two-1'])
+  eq(
+    sameAs([spot('b', 1, 'n3')], before),
+    ['two-2'],
+    'the other one in the room is gone, and so is the label',
+  )
+  eq(sameAs([spot('d', 1, 'n4')], before), ['wide'], 'one of its two rooms is enough')
+  eq(sameAs([spot('c', 1, 'n4'), spot('d', 1, 'n5')], before), [undefined, undefined], 'which of the two?')
+  eq(sameAs([spot('a', 1, 'n1'), spot('a', 1, 'k1')], before), [undefined, 'one'], 'the same keys come first')
+  eq(sameAs([spot('a', 1, 'k1', '前一处'), spot('a', 1, 'n1', '后一处')], before), ['one', undefined])
+  eq(sameAs([spot('e', 1, 'k1')], before), [undefined], 'another room')
 })
 
 test('the lines a change replaces', () => {
