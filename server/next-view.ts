@@ -39,6 +39,7 @@ export function chapterView(
   origin: string,
   chapter: Chapter,
   now: Today,
+  /** Without those of visitors that are settled. */
   entries: Brief[],
   at: Times,
 ): ChapterView {

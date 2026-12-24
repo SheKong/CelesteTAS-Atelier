@@ -21,7 +21,7 @@ import {
   type Official,
 } from './next-official.js'
 import { visitor, type Brief, type Chapter, type Detail, type Log } from './next-data.js'
-import { GITHUB, chapterView, head, page, type Times, type Today, type Track } from './next-view.js'
+import { GITHUB, chapterView, head, page, standing, type Times, type Today, type Track } from './next-view.js'
 import type { DB } from './store.js'
 
 const DAY = 86400e3
@@ -131,14 +131,20 @@ export function nextRoutes(app: Hono, db: DB, origin: string, github: Fetch = fe
       }
       return found
     }
-    const view = (id: string) =>
-      chapterView(
-        origin,
-        all.chapters.get(id)!,
-        all.today.get(id)!,
-        all.entries.filter((e) => e.chapter === id),
-        all.at,
-      )
+    /** What a visitor sent in is settled once it is in our file, or the official version has it too: then it
+     *  no longer says that something waits, also when ours is not faster any more. */
+    const settled = async (e: Brief, c: Chapter) =>
+      !!e.sender &&
+      e.status !== 'lead' &&
+      (c.ours.some((o) => o.sent?.includes(e.id)) ||
+        (await standing(e, all.today.get(c.id)!, () => history(c.id))).state === 'already_has_it')
+    const view = async (id: string) => {
+      const chapter = all.chapters.get(id)!
+      const entries = all.entries.filter((e) => e.chapter === id)
+      const done = await Promise.all(entries.map((e) => settled(e, chapter)))
+      const open = entries.filter((_, i) => !done[i])
+      return chapterView(origin, chapter, all.today.get(id)!, open, all.at)
+    }
     return { ...all, rev, checked, head, mode, history, view }
   }
   const tracksOf = async (chapter: string): Promise<Track[]> =>
@@ -190,7 +196,7 @@ export function nextRoutes(app: Hono, db: DB, origin: string, github: Fetch = fe
       official_commit: s.head ?? '',
       maybe_outdated: Date.now() - s.checked.getTime() > DAY,
       ...(s.mode !== 'off' && { desk: s.mode }),
-      chapters: Object.fromEntries(CHAPTERS.map((id) => [id, s.view(id)])),
+      chapters: Object.fromEntries(await Promise.all(CHAPTERS.map(async (id) => [id, await s.view(id)]))),
       count: s.entries.length,
       entries: await Promise.all(
         s.entries.map((e) =>
@@ -208,7 +214,7 @@ export function nextRoutes(app: Hono, db: DB, origin: string, github: Fetch = fe
     const id = chapterId(c.req.param('chapter'))
     const s = await site()
     const [o, tracks] = await Promise.all([s.history(id), tracksOf(id)])
-    const view = s.view(id)
+    const view = await s.view(id)
     const base = view.behind ? versionOf(o, s.chapters.get(id)!.ours[0].base.text) : -1
     const drawn = tracks.find((t) => t.sha === o.now.text.split('-')[0])
     keep(c, s)

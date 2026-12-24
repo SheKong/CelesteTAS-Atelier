@@ -19,12 +19,13 @@ import {
   type SentPage,
 } from '../next/desk.js'
 import { build, type Extra } from '../scripts/next-build.js'
+import type { Chapter } from '../server/next-data.js'
 import { load, plan, write } from '../scripts/next-sync.js'
 import { seed, users } from '../scripts/fixtures.js'
 import { local } from '../scripts/local.js'
 import { hash, uid } from '../server/core.js'
 import { makeApp } from '../server/http.js'
-import { CHAPTERS } from '../server/next-official.js'
+import { CHAPTERS, type Now } from '../server/next-official.js'
 import { DB, pool } from '../server/store.js'
 import { EXTRA, ROOMS, at, change, folder, tas, world, type Mine } from './next-world.js'
 
@@ -950,6 +951,35 @@ test('a chapter with nothing but a change that waits has a colour of its own', a
   eq(await state(), 'changes_waiting')
   await db.query('update atelier_desk.submissions set played=true where id=$1', [one.id])
   eq(await state(), 'changes_waiting', 'played, but not in our file')
+
+  // Settled, once it is in our file or the official version has it. Then nothing waits, also when ours is
+  // not faster any more.
+  const chapterRow = async (id: string) =>
+    (await db.query('select d from atelier_next.chapters where id=$1', [id])).rows[0].d as Chapter
+  const officialNow = async () =>
+    (await db.query("select now from atelier_next.official where chapter='5C'")).rows[0].now as Now
+  const put = async (sql: string, value: unknown) => {
+    await db.query(sql, [JSON.stringify(value)])
+    await db.query('update atelier_next.state set rev=rev+1')
+  }
+  const [chapter, today] = [await chapterRow('5C'), await officialNow()]
+  const [ours] = (await chapterRow('2B')).ours
+  const caughtUp = { ...ours, frames: today.frames, timing: today.kind, sent: [one.id] }
+  const setChapter = "update atelier_next.chapters set d=$1 where id='5C'"
+  await put(setChapter, { ...chapter, ours: [caughtUp] })
+  eq(await state(), 'leads_only', 'in our file, and the official version is as fast')
+  await put(setChapter, chapter)
+  eq(await state(), 'changes_waiting')
+  const setNow = "update atelier_next.official set now=$1 where chapter='5C'"
+  const after = new Map(
+    (await get<HistoryPage>('history/5c.json')).entries.find((e) => e.id === one.id)!.after,
+  )
+  const same = today.rooms.map(([id, h, ...at]) => [id, after.get(id) ?? h, ...at])
+  await put(setNow, { ...today, rooms: same })
+  eq((await index()).entries.find((e) => e.id === one.id)!.official.state, 'already_has_it')
+  eq(await state(), 'leads_only', 'the official version has it by now')
+  await put(setNow, today)
+  eq(await state(), 'changes_waiting')
   await ok(withdraw(Kai, await now(one.id)))
   eq(await state(), 'leads_only')
 })
