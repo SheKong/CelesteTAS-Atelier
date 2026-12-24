@@ -17,9 +17,9 @@ const plain = (o: unknown): string =>
   )
 const brief = (e: Entry): Brief => {
   const { id, chapter, rooms, part, order, frames, status, how, by, base, before, after } = e
-  const { taken, alone, with: others, gap, gap_size } = e
+  const { taken, alone, with: others, gap, gap_size, done_by } = e
   const all = { id, chapter, rooms, part, order, frames, status, how, by, base, before, after, taken }
-  return { ...all, alone, with: others, gap, gap_size }
+  return { ...all, alone, with: others, gap, gap_size, done_by }
 }
 const detail = (e: Entry): Detail => {
   const { detail, flag, alone_note, checked_with, blocks, places, starts, download, tried, sure } = e
@@ -51,6 +51,7 @@ const NAMES: Record<string, string> = {
   starts: '从哪一行开始',
   gap: '还差多少',
   tried: '试过什么',
+  done_by: '已做成，见哪一处',
   ours: '收录版',
   tested: '实机验证',
   commands: '指令表',

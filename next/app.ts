@@ -32,7 +32,9 @@ import {
   few,
   here,
   how,
+  isOpen,
   marked,
+  named,
   of,
   paint,
   partOf,
@@ -66,7 +68,8 @@ const TABS = [
   ['lead', '线索', 'lead'],
 ]
 type Tab = 'all' | 'real' | 'wait' | 'lead'
-const isIn = (e: Head, tab: string) => tab === 'all' || e.status === TABS.find((t) => t[0] === tab)![2]
+const isIn = (e: Head, tab: string) =>
+  tab === 'all' || (tab === 'lead' ? isOpen(e) : e.status === TABS.find((t) => t[0] === tab)![2])
 const tabs = (es: Head[], now: Tab, to: string) =>
   `<ul class="tabs" aria-label="按状态筛选">${TABS.map(([k, text]) => {
     const at = k === now ? ' aria-current="true"' : ''
@@ -75,7 +78,8 @@ const tabs = (es: Head[], now: Tab, to: string) =>
   }).join('')}</ul>`
 const HEAD = ['房间', '省几帧', '状态', '怎么省的', '谁', '上传时间'].map((t) => `<span>${t}</span>`).join('')
 function line(e: Head, inChapter: boolean) {
-  const gap = e.gap ? `<b>${esc(e.gap)}。</b>` : ''
+  const first = e.done_by ? `已做成，见 ${named(e.done_by)}` : e.gap && esc(e.gap)
+  const gap = first ? `<b>${first}。</b>` : ''
   return `<li><a class="row" data-s="${tone(e)}" href="#${e.id}">
 <span class="rm">${inChapter ? '' : `<b>${e.chapter}</b> `}${roomList(e.rooms)}${partOf(e)}</span>${saves(e)}
 <span class="how">${gap}${how(e)}</span><span class="meta">
@@ -87,10 +91,12 @@ const list = (es: Head[], inChapter = false) =>
 <ul class="list more">${es.map((e) => line(e, inChapter)).join('')}</ul></div>`
 /** Nobody measured how far off it is: behind those where somebody did. */
 const far = (e: Head) => e.gap_size ?? 1e9
+/** What is done, then leads, then those that came true. */
+const rank = (e: Head) => (e.status !== 'lead' ? 0 : isOpen(e) ? 1 : 2)
 /** Newest first. Then what is done, most frames first, then leads, the closest first. */
 const order = (a: Head, b: Head) =>
   b.uploaded.localeCompare(a.uploaded) ||
-  +(a.status === 'lead') - +(b.status === 'lead') ||
+  rank(a) - rank(b) ||
   (a.status === 'lead' ? far(a) - far(b) : b.frames - a.frames)
 const sorted = (tab: Tab) =>
   `<p class="found">${tab === 'lead' ? '差得最少的在前，不按像素算的排最后。' : '新的在前。'}</p>`
@@ -100,6 +106,7 @@ function home(): Html {
   const cell = (c: string) => {
     const es = of(c)
     const n = (s: Status) => es.filter((e) => e.status === s).length
+    const leads = es.filter(isOpen).length
     const ahead = INDEX.chapters[c].faster_by
     const up = ahead
       ? `<span class="n up">-${ahead}f<span class="vh">，收录版比官方版快 ${ahead} 帧</span></span>`
@@ -109,7 +116,7 @@ function home(): Html {
         ? `<span class="st verified"><span>做成 ${n('verified')}<span class="vh"> 处，实机验过</span></span></span>`
         : '',
       n('unverified') ? `<span class="st unverified"><span>待实机 ${n('unverified')}</span></span>` : '',
-      n('lead') ? `<span class="st lead"><span>线索 ${n('lead')}</span></span>` : '',
+      leads ? `<span class="st lead"><span>线索 ${leads}</span></span>` : '',
     ].join('')
     return `<a class="ch" data-s="${state(c)}" href="#c-${c.toLowerCase()}"><span class="nm"><span class="n">${c}</span>${up}</span>${some || '<span class="nil">暂无线索</span>'}</a>`
   }
@@ -117,7 +124,7 @@ function home(): Html {
     `<li>${CHAPTERS.filter((c) => c[0] === n)
       .map(cell)
       .join('')}</li>`
-  const leads = all().filter((e) => e.status === 'lead').length
+  const leads = all().filter(isOpen).length
   /** What visitors changed is not in our version yet, so such a chapter has the colour of leads. */
   const fresh = all().some((e) => e.sender && e.status !== 'lead')
   const says = (k: State) => (k === 'lead' && fresh ? '只有线索或新改动' : SAY[k])
@@ -181,7 +188,7 @@ async function chapter(id: string, tab: Tab, whole: boolean): Promise<Html> {
   const o = c.official
   const ours = best.from === 'atelier'
   // What is done comes before the leads, however new those are.
-  const es = of(id).sort((a, b) => +(a.status === 'lead') - +(b.status === 'lead') || order(a, b))
+  const es = of(id).sort((a, b) => rank(a) - rank(b) || order(a, b))
   const hit = es.filter((e) => isIn(e, tab))
   const line = (title: string, v: { time: string; frames: number }, tail: string, file: string, s = '') =>
     `<div${s && ` data-s="${s}"`}><dt>${title}</dt><dd><span class="n">${v.time}</span><span class="sub">${v.frames} 帧</span></dd><p>${tail}</p><dd>${file}</dd></div>`

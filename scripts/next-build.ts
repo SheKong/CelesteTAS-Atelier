@@ -77,7 +77,7 @@ export type Extra = {
   unclear: Record<string, string>
   /** `at` is the commit of the official file the lead was found on. */
   leads: (Pick<Entry, 'id' | 'chapter' | 'rooms' | 'frames' | 'how' | 'by' | 'gap' | 'gap_size'> &
-    Pick<Entry, 'tried' | 'sure'> & { at: string })[]
+    Pick<Entry, 'tried' | 'sure' | 'done_by'> & { at: string })[]
   /** Changes the official version has by now, as they were: `at` as above, `file` is their download. */
   kept: (Pick<Entry, 'id' | 'chapter' | 'frames' | 'how' | 'detail' | 'by'> & { at: string; file: string })[]
 }
@@ -501,6 +501,10 @@ export async function build(
       lead.rooms.some((id) => r.id === id || r.id.replace(/ \(\d+\)$/, '') === id),
     )
     must(found.length >= lead.rooms.length, `${lead.id}：官方文件里找不到 ${lead.rooms.join('、')}`)
+    must(
+      !lead.done_by || entries.some((e) => e.id === lead.done_by && e.status !== 'lead'),
+      `${lead.id}：写着已经做成，见 ${lead.done_by}，可是没有这一处`,
+    )
     entries.push({
       ...words,
       status: 'lead',

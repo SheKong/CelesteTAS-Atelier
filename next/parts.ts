@@ -58,6 +58,9 @@ export const few = (r: string[], n = 6) =>
   roomList(r.slice(0, n)) + (r.length > n ? ` 等 ${r.length} 间` : '')
 export const partOf = (e: Head) => (e.part ? `<em>${esc(e.part)}</em>` : '')
 export const name = (e: Head) => `${e.chapter} ${e.rooms.join('、')}${e.part ? ' ' + e.part : ''}`
+/** A lead that nobody made come true yet. */
+export const isOpen = (e: Head) => e.status === 'lead' && !e.done_by
+export const named = (id: string) => esc(byId(id) ? name(byId(id)!) : id)
 export const link = (id: string) => {
   const e = byId(id)
   return e ? `<a href="#${e.id}">${esc(name(e))}</a>` : esc(id)
@@ -76,7 +79,7 @@ export const marked = (o: Standing) =>
     : `<span class="mk ${o.state === 'already_has_it' ? 'has' : ''}">${MARK[o.state]}</span>`
 export function saves(e: Head) {
   if (e.status === 'lead')
-    return `<span class="fr lead">${e.frames ? `<small>可能省</small> ${e.frames}f` : ''}</span>`
+    return `<span class="fr lead">${isOpen(e) && e.frames ? `<small>可能省</small> ${e.frames}f` : ''}</span>`
   const kind = e.official.state === 'already_has_it' ? ' out' : e.status === 'verified' ? '' : ' wait'
   return `<span class="fr${kind}">-${e.frames}f</span>`
 }
@@ -97,7 +100,7 @@ export const checked = (k: keyof typeof CHECK) => {
 }
 /** The colour of an entry: what makes a chapter gold is gold, and so on. */
 export const tone = (e: Head) =>
-  e.official.state === 'already_has_it' ? 'out' : e.status === 'verified' ? 'fast' : 'lead'
+  e.official.state === 'already_has_it' || e.done_by ? 'out' : e.status === 'verified' ? 'fast' : 'lead'
 export const slug = (r: string) => r.toLowerCase().replace(/[^a-z0-9]+/g, '-')
 
 /** `head` stands in the sky, `html` in the snow below. */

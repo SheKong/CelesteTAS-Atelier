@@ -38,6 +38,8 @@ export type Head = {
   with?: string[]
   gap?: string
   gap_size?: number
+  /** For a lead that came true: the entry that did it. */
+  done_by?: string
   official: Standing
   base: Timing & {
     file: string

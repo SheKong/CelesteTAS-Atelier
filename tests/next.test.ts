@@ -160,6 +160,7 @@ test('the new site: sync, pages and the official repository', async (t) => {
     await refuse(/不认识的署名：乙/, { who: [['甲会话', 'A']] })
     const [lead] = extra.leads
     await refuse(/“照抄官方”要写成“接续官方版”/, { leads: [{ ...lead, tried: ['后面照抄官方的。'] }] })
+    await refuse(/3a-r-02-lead：写着已经做成，见 2b-r-09/, { leads: [{ ...lead, done_by: '2b-r-09' }] })
     const list = readFileSync(join(dir, 'fastest.json'), 'utf8')
     writeFileSync(join(dir, 'fastest.json'), list.replace('"房间":"r-03"', '"房间":"r-02"'))
     await refuse(/r-03 里有一处不同，清单里没有认领它的改动/)
@@ -495,6 +496,19 @@ test('the new site: sync, pages and the official repository', async (t) => {
   /* ---------- the list moves on ---------- */
   // It was made against the version before the last two updates.
   const older = { ...repo, head: repo.commits[1].sha, at: repo.at, log: repo.log, textAt: repo.textAt }
+  await t.test('a lead that came true names the change that did it', async () => {
+    const [lead] = extra.leads
+    const came = await sync({ leads: [{ ...lead, done_by: '2b-r-01' }] })
+    assert.match(came.lines.join('\n'), /~ 3a-r-02-lead：已做成/)
+    const { batches } = await get<Updates>('updates.json')
+    await came.go()
+    const { entries, chapters } = await get<Index>('index.json')
+    eq([entries.find((e) => e.id === lead.id)!.done_by, chapters['3A'].state], ['2b-r-01', 'nothing_yet'])
+    eq((await get<Page>(lead.id + '.json')).done_by, '2b-r-01')
+    eq((await get<Updates>('updates.json')).batches, batches, 'no news of its own')
+    await (await sync()).go()
+    eq((await get<Index>('index.json')).chapters['3A'].state, 'leads_only')
+  })
   await t.test('one more change: only that is written, and nothing goes by itself', async () => {
     const line = split(two)[3].trim()
     const more: [string, string[]] = [line, shorter(line, 1)]

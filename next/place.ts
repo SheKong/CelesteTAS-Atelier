@@ -16,6 +16,7 @@ import {
   link,
   moment,
   name,
+  named,
   partOf,
   rev,
   room,
@@ -153,7 +154,7 @@ function card(
   })
   const lead = e.status === 'lead'
   const facts = [
-    ['状态', status(e.status) + (lead ? '，还没做成' : '')],
+    ['状态', status(e.status) + (!lead ? '' : e.done_by ? '，已经做成' : '，还没做成')],
     ['谁', esc(e.by.join('、'))],
     ...(e.sender && e.sender !== e.by[0] ? [['交的人', esc(e.sender)]] : []),
     ...(own ? [] : [['上传时间', moment(e.uploaded)]]),
@@ -188,15 +189,21 @@ export function placeOf(e: Place, crumb: string, view: View = {}, top?: string):
   const others = [...new Set(e.compare.flatMap((r) => r.others))]
   const missing = () => {
     const more = [e.gap && `<b>${esc(e.gap)}。</b>`, e.frames && `补上以后可能省 ${e.frames}f。`]
-    return card(
-      'lead',
-      '还差多少',
-      more.filter(Boolean).join('') || '还差多少没写。',
-      own ? '' : `<a class="btn" href="#submit">做出来了，${INDEX.desk ? '交上来' : '先拿来比一比'}</a>`,
-      `${e.detail ? `<p>${esc(e.detail)}</p>` : ''}${e.sure ? `<p>${esc(e.sure)}</p>` : ''}`,
-      e,
-      own,
-    )
+    const [color, label, first, button] = e.done_by
+      ? [
+          'out',
+          '已经做成',
+          '<b>已做成。</b>下面是当时写的。',
+          `<a class="btn main" href="#${esc(e.done_by)}">去看 ${named(e.done_by)}</a>`,
+        ]
+      : [
+          'lead',
+          '还差多少',
+          more.filter(Boolean).join('') || '还差多少没写。',
+          own ? '' : `<a class="btn" href="#submit">做出来了，${INDEX.desk ? '交上来' : '先拿来比一比'}</a>`,
+        ]
+    const then = [e.done_by && e.gap && `当时写的差距：${e.gap}。`, e.detail, e.sure]
+    return card(color, label, first, button, then.map((t) => (t ? `<p>${esc(t)}</p>` : '')).join(''), e, own)
   }
   const near = others.map(link).join('、')
   const also = e.sender

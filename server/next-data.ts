@@ -38,6 +38,8 @@ export type Brief = {
   with?: string[]
   gap?: string
   gap_size?: number
+  /** For a lead that came true: the change that did it. */
+  done_by?: string
 }
 export type Block = { room: string; file: string; from: number; to: number; old: string[]; new: string[] }
 export type Detail = {

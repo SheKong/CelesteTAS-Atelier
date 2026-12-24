@@ -129,7 +129,7 @@ export async function head(
     ...(e.sender && { sender: e.sender }),
     uploaded: at.upload(e.id),
     ...(e.status === 'lead'
-      ? { gap: e.gap, gap_size: e.gap_size }
+      ? { gap: e.gap, gap_size: e.gap_size, done_by: e.done_by }
       : { alone: e.alone ?? null, with: e.with ?? [] }),
     official: await standing(e, now, history),
     base: {
