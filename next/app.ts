@@ -20,6 +20,7 @@ import {
   REPOSITORY,
   INDEX,
   SAY,
+  TONE,
   all,
   byId,
   checked,
@@ -125,14 +126,11 @@ function home(): Html {
       .map(cell)
       .join('')}</li>`
   const leads = all().filter(isOpen).length
-  /** What visitors changed is not in our version yet, so such a chapter has the colour of leads. */
-  const fresh = all().some((e) => e.sender && e.status !== 'lead')
-  const says = (k: State) => (k === 'lead' && fresh ? '只有线索或新改动' : SAY[k])
   return {
     title: '优化点',
     head: `<h1>《蔚蓝》TAS 优化点</h1>
 <p>这里记的是探索时发现的、还能省帧的地方：有的已经做成，有的只差一点。人和 AI 都可以查，拿去整合。官方版在 ${ext(REPOSITORY, 'CelesteTAS 官方仓库')}。</p>`,
-    html: `<p class="key">${(['fast', 'lead', 'none'] as const).map((k) => `<span data-s="${k}">${says(k)}</span>`).join('')}</p>
+    html: `<p class="key">${(['fast', 'wait', 'lead', 'none'] as const).map((k) => `<span data-s="${k}">${SAY[k]}</span>`).join('')}</p>
 <ol class="chs"><li class="side" aria-hidden="true"><span>A 面</span><span>B 面</span><span>C 面</span></li>${[...'123456789'].map(row).join('')}</ol>
 <p class="found">不分章看：<a href="#all">全部 ${all().length} 处</a>，<a href="#all-lead">只看线索 ${leads} 条</a></p>`,
   }
@@ -338,8 +336,7 @@ function batch(b: Batch) {
     ].join('')
     const [f] = of(b.files)
     // One a visitor sent in has the colour it has in its chapter by now.
-    const theirs = of(done).some((e) => e.status === 'verified') ? 'fast' : 'lead'
-    if (!f) return places && line(b.sent ? theirs : 'out', name(c), places)
+    if (!f) return places && line(b.sent ? TONE[of(done)[0].status] : 'out', name(c), places)
     const times = [f.was, f.now].map((t) => `${t.time}(${t.frames})`).join(' -> ')
     return line('fast', `${saves(f.was.frames - f.now.frames)} ${name(c)} ${times}`, places)
   })

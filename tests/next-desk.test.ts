@@ -937,6 +937,23 @@ test('a change in a room where our own file has another one shows the keys that 
   eq(p.compare[0].others, ['2b-r-01'])
 })
 
+test('a chapter with nothing but a change that waits has a colour of its own', async () => {
+  await clean()
+  const state = async () => (await index()).chapters['5C'].state
+  eq(await state(), 'nothing_yet')
+  const hint = await give(Kai, lead({ chapter: '5C', how: '早 1 帧出房，人还低一点' }))
+  await ok(decide(Admin, hint, true))
+  eq(await state(), 'leads_only')
+  const one = await give(Kai, file(faster('5C')))
+  eq(await state(), 'leads_only', 'nobody let it in yet')
+  await ok(decide(Admin, one, true))
+  eq(await state(), 'changes_waiting')
+  await db.query('update atelier_desk.submissions set played=true where id=$1', [one.id])
+  eq(await state(), 'changes_waiting', 'played, but not in our file')
+  await ok(withdraw(Kai, await now(one.id)))
+  eq(await state(), 'leads_only')
+})
+
 test('a lead: sent, let in, shown as what it is', async () => {
   await clean()
   const about = { gap: '低 0.1 像素', frames: 3, tried: ['早一帧起跳，撞头。', '晚一帧松手，还是低。'] }

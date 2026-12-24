@@ -23,6 +23,7 @@ export type Times = { commit: (sha: string) => string; upload: (what: string) =>
 
 const STATE: Record<ReturnType<typeof chapterState>, ChapterView['state']> = {
   fast: 'faster_than_official',
+  wait: 'changes_waiting',
   lead: 'leads_only',
   none: 'nothing_yet',
 }

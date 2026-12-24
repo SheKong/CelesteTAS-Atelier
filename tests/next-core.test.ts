@@ -67,7 +67,9 @@ test('the colour of a chapter', () => {
   const lead = { status: 'lead' }
   eq(chapterState([official(100), ours(99)], [done, lead]), 'fast')
   eq(chapterState([official(100)], [lead]), 'lead')
-  eq(chapterState([official(100), ours(99, { real: false })], [{ status: 'unverified' }]), 'lead')
+  eq(chapterState([official(100), ours(99, { real: false })], [{ status: 'unverified' }, lead]), 'wait')
+  eq(chapterState([official(100)], [{ ...done, sender: 'Kai' }]), 'wait', 'played, but not in our file yet')
+  eq(chapterState([official(100)], [{ ...lead, done_by: '1a-r-01' }]), 'none', 'it came true')
   eq(chapterState([official(100), ours(100)], [done]), 'none', 'the official version caught up')
   eq(chapterState([official(100)], []), 'none')
 })

@@ -241,15 +241,17 @@ export function gameCheck(
   if (v.sig !== tested.sig) return 'not'
   return tested.failed ? 'no' : tested.note ? 'not' : 'yes'
 }
-/** `fast`: ours is faster. `lead`: only leads, or changes that wait for the real game or, sent in by a
- *  visitor, for being put into our file. */
+/** `fast`: ours is faster. `wait`: it is not, but there are changes that wait for the real game or, sent in
+ *  by a visitor, for being put into our file. `lead`: only leads. */
 export function chapterState(
   versions: Version[],
   entries: { status: string; sender?: string; done_by?: string }[],
 ) {
   const f = fastest(versions)
   if (f.best !== f.official) return 'fast'
-  return entries.some((e) => (e.status !== 'verified' || e.sender) && !e.done_by) ? 'lead' : 'none'
+  const lead = (e: (typeof entries)[number]) => e.status === 'lead'
+  if (entries.some((e) => !lead(e) && (e.status !== 'verified' || e.sender))) return 'wait'
+  return entries.some((e) => lead(e) && !e.done_by) ? 'lead' : 'none'
 }
 
 type Mark = { kind: 'moved' | 'has'; same?: boolean; told?: boolean; update: Update | null }

@@ -30,7 +30,8 @@ const ABOUT =
   'status：verified 实机验过，unverified 做成但还没过实机，lead 线索，带 done_by 的已经做成，写的是做成它的那一条。' +
   'official.state：unchanged 官方版这几间没变，base_changed 底稿变了，already_has_it 官方已有' +
   '（same_find：按键不同，但核过是同样的几帧）。' +
-  'chapters 里 state：faster_than_official 收录版比官方版快，leads_only 只有线索，nothing_yet 都没有；' +
+  'chapters 里 state：faster_than_official 收录版比官方版快，' +
+  'changes_waiting 没有更快，但有做成的改动，在等实机或者等并进收录版，leads_only 只有线索，nothing_yet 都没有；' +
   'fastest 是目前最快的一份，from 是 official 时，date 和 by 是计时上一次变了的时间和人，' +
   '是 atelier 时，date 是传到这里的时间；' +
   'game_check 是实机验证结果：pass 从头跑到尾、计时对得上，fail 跑过没对上，unknown 还没跑或者判不了。' +
@@ -38,7 +39,7 @@ const ABOUT =
   '每一批传了什么在 updates.json。时间都是 UTC。'
 const ABOUT_DESK =
   '有 sender 的条目是访客交的，审核员看过才放进来：sender 是交的人的账号名，how 和 by 是他自己写的。' +
-  '还没过实机的是 unverified。没并进收录版的不算进 chapters 里的 fastest，只有这样的条目的一章也写 leads_only。'
+  '还没过实机的是 unverified。没并进收录版的不算进 chapters 里的 fastest。'
 /** Parts of an entry that lists do not need. */
 const DETAIL = '{detail,flag,alone_note,checked_with,blocks,places,starts,download,tried,sure}'
 

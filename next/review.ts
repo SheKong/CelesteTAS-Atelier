@@ -38,7 +38,7 @@ function stands(e: Sent): [text: string, color: string, dot: string] {
   if (e.stage === 'returned') return ['退回', 'back', 'back']
   if (e.stage === 'withdrawn') return ['已撤回', 'gone', 'gone']
   if (e.kind === 'lead') return ['已进列表', 'lead', 'lead']
-  return e.played ? ['实机验过', 'fast', 'verified'] : ['待实机', 'lead', 'unverified']
+  return e.played ? ['实机验过', 'fast', 'verified'] : ['待实机', 'wait', 'unverified']
 }
 const dotted = ([text, , dot]: string[]) => `<span class="st ${dot}">${text}</span>`
 const saves = (e: Sent) =>

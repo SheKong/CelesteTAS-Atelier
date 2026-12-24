@@ -1,7 +1,7 @@
 /* A mountain at dawn, put together from squares like the game's own tiles: the title of a page stands in the
    night sky, what it lists lies in the snow, and buttons are keys. Green is played in the real game, gold is
-   where ours is faster, purple is a lead; a chapter and its entries use the same set. Red is only for the
-   second route and for mistakes. */
+   where ours is faster, blue is done and waits for the real game, purple is a lead; a chapter and its entries
+   use the same set. Red is only for the second route and for mistakes. */
 @font-face {
   font-family: Archivo;
   src: url(./font/archivo.woff2) format('woff2');
@@ -25,6 +25,7 @@
   --red: light-dark(#d9211c, #ff6257);
   --ok: light-dark(#1a7f37, #3fb950);
   --maybe: light-dark(#8250df, #b79af5);
+  --soon: light-dark(#0b4f94, #8ecbff);
   --grid: light-dark(#1a255017, #ffffff1c);
   --dot: light-dark(#1a25500b, #ffffff0d);
   --mid: light-dark(#1a25504d, #ffffff57);
@@ -421,6 +422,12 @@ footer p {
   --te: light-dark(#e6b02c, #3a2b00);
   --tc: light-dark(#4f3900, #ffd966);
 }
+/* Deeper than the purple on purpose: a light blue and a light purple are the same to a red-blind eye. */
+[data-s='wait'] {
+  --tb: light-dark(#84befa, #145090);
+  --te: light-dark(#5a9ce4, #0b3563);
+  --tc: light-dark(#06304f, #b9e2ff);
+}
 [data-s='lead'] {
   --tb: light-dark(#e4d8fc, #382657);
   --te: light-dark(#c5b1f1, #241739);
@@ -545,6 +552,11 @@ footer p {
 .st.verified::before {
   background: var(--ok);
 }
+/* Half full: done, and half of the way to being checked. */
+.st.unverified::before {
+  border-color: var(--soon);
+  background: linear-gradient(90deg, var(--soon) 50%, #0000 50%);
+}
 .st.lead::before {
   border-color: var(--maybe);
 }
@@ -552,6 +564,9 @@ footer p {
   font-weight: 600;
   color: light-dark(#b3120e, #ffb0a9);
   white-space: nowrap;
+}
+[data-s='wait'] .mk {
+  color: light-dark(#8a0d0a, #ffb0a9);
 }
 .why {
   color: var(--sub);

@@ -122,7 +122,7 @@ type Run = Timing & { timing: Kind; date: Time; by: string }
 export type OurFile = Run & { file: string; needs: string[]; made_on: { commit: string; date: Time } }
 export type OfficialFile = Run & { commit: string; updated: Time; url: string; history: string }
 export type ChapterView = {
-  state: 'faster_than_official' | 'leads_only' | 'nothing_yet'
+  state: 'faster_than_official' | 'changes_waiting' | 'leads_only' | 'nothing_yet'
   faster_by: number
   fastest: (({ from: 'atelier' } & OurFile) | ({ from: 'official' } & OfficialFile)) & {
     /** Played from start to finish in the real game, with the time it claims. */
