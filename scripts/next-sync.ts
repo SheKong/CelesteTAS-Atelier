@@ -1,0 +1,244 @@
+// Compares the rows worked out from the folder with what the database has, and writes the difference.
+import type { Pool } from 'pg'
+import type { Brief, Chapter, Detail, Entry } from '../server/next-data.js'
+import { CHAPTERS, saveOfficial, type Official } from '../server/next-official.js'
+import { Refused, type Rows } from './next-build.js'
+
+/** The history of the official repository a new database starts with. */
+export type Seeds = { at: string; head: string; chapters: Record<string, Official> }
+
+/** The same content gives the same string, whatever order the keys come in. */
+const plain = (o: unknown): string =>
+  JSON.stringify(o, (_, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : v,
+  )
+const brief = (e: Entry): Brief => {
+  const { id, chapter, rooms, part, order, frames, status, how, by, date, base, before, after } = e
+  const { alone, with: others, gap, gap_size } = e
+  const all = { id, chapter, rooms, part, order, frames, status, how, by, date, base, before, after }
+  return { ...all, alone, with: others, gap, gap_size }
+}
+const detail = (e: Entry): Detail => {
+  const { detail, flag, alone_note, checked_with, checks, blocks, places, starts, download, tried, sure } = e
+  return { detail, flag, alone_note, checked_with, checks, blocks, places, starts, download, tried, sure }
+}
+const NAMES: Record<string, string> = {
+  how: '说明',
+  by: '署名',
+  frames: '帧数',
+  part: '第几处',
+  checked_with: '和哪几处一起验的',
+  order: '先后',
+  flag: '哪面旗',
+  blocks: '按键',
+  after: '按键',
+  before: '底稿',
+  base: '底稿',
+  places: '底稿',
+  download: '下载的文件',
+  alone: '能不能单独用',
+  alone_note: '能不能单独用',
+  with: '要和谁一起用',
+  checks: '核对日期',
+  date: '日期',
+  detail: '说明',
+  starts: '从哪一行开始',
+  gap: '还差多少',
+  tried: '试过什么',
+  ours: '收录版',
+  tested: '实机验证',
+  commands: '指令表',
+}
+const differ = (a: object, b: object) => {
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])]
+  const at = (o: object, k: string) => plain((o as Record<string, unknown>)[k])
+  return [...new Set(keys.filter((k) => at(a, k) !== at(b, k)).map((k) => NAMES[k] ?? k))].join('、')
+}
+
+export async function load(db: Pool) {
+  const ready = (await db.query("select to_regclass('atelier_next.state') is not null as ok")).rows[0].ok
+  if (!ready) throw new Refused('库里还没有新表。先跑 migrations/002-next.sql')
+  const rows = async (sql: string) => (await db.query(sql)).rows
+  const [entries, chapters, official, files, tracks, maps] = [
+    await rows('select brief,d from atelier_next.entries'),
+    await rows('select id,d from atelier_next.chapters'),
+    await rows('select chapter,now,steps,history from atelier_next.official'),
+    await rows('select sha,name from atelier_next.files'),
+    await rows("select sha,chapter,d->>'made' as made from atelier_next.tracks"),
+    await rows('select chapter,room,sha from atelier_next.maps'),
+  ]
+  return {
+    entries: new Map<string, Entry>(entries.map((r) => [r.brief.id, { ...r.brief, ...r.d }])),
+    chapters: new Map<string, Chapter>(chapters.map((r) => [r.id, r.d])),
+    official: new Map<string, Official>(official.map(({ chapter, ...o }) => [chapter, o as Official])),
+    files: new Map<string, string>(files.map((r) => [r.sha, r.name])),
+    tracks: new Map<string, string>(tracks.map((r) => [r.sha, r.made])),
+    maps: new Map<string, string>(maps.map((r) => [`${r.chapter} ${r.room}`, r.sha])),
+  }
+}
+export type Stored = Awaited<ReturnType<typeof load>>
+
+/** New, changed and gone rows of one kind. */
+function compare<T>(want: Map<string, T>, have: Map<string, unknown>, same: (a: T, b: any) => boolean) {
+  return {
+    add: [...want.keys()].filter((k) => !have.has(k)),
+    change: [...want.keys()].filter((k) => have.has(k) && !same(want.get(k)!, have.get(k))),
+    gone: [...have.keys()].filter((k) => !want.has(k)),
+  }
+}
+export function plan(rows: Rows, have: Stored, seeds: string[]) {
+  const by = <T>(list: T[], key: (x: T) => string) => new Map(list.map((x) => [key(x), x]))
+  const same = (a: unknown, b: unknown) => plain(a) === plain(b)
+  const entry = (e: Entry) => ({ ...brief(e), ...detail(e) })
+  return {
+    entries: compare(
+      by(rows.entries, (e) => e.id),
+      have.entries,
+      (a, b) => same(entry(a), entry(b)),
+    ),
+    chapters: compare(
+      by(rows.chapters, (c) => c.id),
+      have.chapters,
+      same,
+    ),
+    files: compare(
+      by(rows.files, (f) => f.sha),
+      have.files,
+      (a, name) => a.name === name,
+    ),
+    tracks: compare(
+      by(rows.tracks, (t) => t.sha),
+      have.tracks,
+      (a, made) => a.d.made === made,
+    ),
+    maps: compare(
+      by(rows.maps, (m) => `${m.chapter} ${m.room}`),
+      have.maps,
+      (a, sha) => a.sha === sha,
+    ),
+    official: seeds,
+  }
+}
+export type Plan = ReturnType<typeof plan>
+
+/** The plan in words, a line for each thing that would change. */
+export function describe(p: Plan, rows: Rows, have: Stored) {
+  const out: string[] = []
+  const entry = new Map(rows.entries.map((e) => [e.id, e]))
+  const line = (e: Entry) => {
+    const where = `${e.chapter} ${e.rooms.join('、')}${e.part ? '，' + e.part : ''}`
+    return `${where}  ${e.status === 'lead' ? '可能省 ' : '-'}${e.frames}f  ${e.how}`
+  }
+  const { add, change, gone } = p.entries
+  out.push(`优化点：新增 ${add.length}，改 ${change.length}，清单里没有了 ${gone.length}`)
+  if (add.length > 12) {
+    const done = add.filter((id) => entry.get(id)!.status !== 'lead').length
+    out.push(`  新增的里面，做成的 ${done} 处，线索 ${add.length - done} 条`)
+  } else for (const id of add) out.push(`  + ${id}：${line(entry.get(id)!)}`)
+  for (const id of change) {
+    const e = entry.get(id)!
+    out.push(`  ~ ${id}：${differ(have.entries.get(id)!, { ...brief(e), ...detail(e) })}`)
+  }
+  for (const id of gone) out.push(`  ? ${id}：${line(have.entries.get(id)!)}`)
+  const chapter = new Map(rows.chapters.map((c) => [c.id, c]))
+  const time = (c: Chapter) => (c.ours[0] ? `收录版 ${c.ours[0].time}（${c.ours[0].frames}）` : '没有收录版')
+  out.push(`各章：新增 ${p.chapters.add.length}，改 ${p.chapters.change.length}`)
+  for (const id of p.chapters.change) {
+    const [was, is] = [have.chapters.get(id)!, chapter.get(id)!]
+    const same = time(was) === time(is)
+    out.push(`  ~ ${id}：${same ? `${time(is)}，改了${differ(was, is)}` : `${time(was)} -> ${time(is)}`}`)
+  }
+  const count = (name: string, q: Plan['files'], unit: string) => {
+    const old = q.gone.length ? `，用不着了 ${q.gone.length} ${unit}` : ''
+    out.push(`${name}：新增 ${q.add.length} ${unit}，改 ${q.change.length} ${unit}${old}`)
+  }
+  count('.tas 文件', p.files, '份')
+  count('路线', p.tracks, '份')
+  count('房间图', p.maps, '间')
+  if (p.official.length) out.push(`官方历史：放进 ${p.official.length} 章，以后由网站自己更新`)
+  return out
+}
+/** How many rows the plan would change. */
+export const total = (p: Plan, remove = false) =>
+  Object.values(p).reduce(
+    (n, q) =>
+      n + (Array.isArray(q) ? q.length : q.add.length + q.change.length + (remove ? q.gone.length : 0)),
+    0,
+  )
+
+export async function write(db: Pool, p: Plan, rows: Rows, seeds: Seeds, remove = false) {
+  const sql = await db.connect()
+  const batches = <T>(list: T[], size: number) =>
+    Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size))
+  const want = <T>(list: T[], key: (x: T) => string, q: { add: string[]; change: string[] }) => {
+    const ids = new Set([...q.add, ...q.change])
+    return list.filter((x) => ids.has(key(x)))
+  }
+  try {
+    await sql.query('begin')
+    for (const id of p.official) await saveOfficial(sql, id, seeds.chapters[id])
+    if (p.official.length === CHAPTERS.length)
+      await sql.query('update atelier_next.state set head=$1,checked=$2,tried=null', [seeds.head, seeds.at])
+    for (const e of want(rows.entries, (e) => e.id, p.entries))
+      await sql.query(
+        `insert into atelier_next.entries(id,chapter,status,brief,d) values ($1,$2,$3,$4,$5)
+         on conflict(id) do update set chapter=excluded.chapter,status=excluded.status,brief=excluded.brief,d=excluded.d`,
+        [e.id, e.chapter, e.status, JSON.stringify(brief(e)), JSON.stringify(detail(e))],
+      )
+    for (const c of want(rows.chapters, (c) => c.id, p.chapters))
+      await sql.query(
+        'insert into atelier_next.chapters(id,d) values ($1,$2) on conflict(id) do update set d=excluded.d',
+        [c.id, JSON.stringify(c)],
+      )
+    for (const f of want(rows.files, (f) => f.sha, p.files))
+      await sql.query(
+        `insert into atelier_next.files(sha,chapter,name,body) values ($1,$2,$3,$4)
+         on conflict(sha) do update set name=excluded.name`,
+        [f.sha, f.chapter, f.name, f.body],
+      )
+    const maps = want(rows.maps, (m) => `${m.chapter} ${m.room}`, p.maps)
+    for (const list of batches(maps, 200))
+      await sql.query(
+        `insert into atelier_next.maps(chapter,room,sha,body)
+         select * from unnest($1::text[],$2::text[],$3::text[],$4::bytea[])
+         on conflict(chapter,room) do update set sha=excluded.sha,body=excluded.body`,
+        [
+          list.map((m) => m.chapter),
+          list.map((m) => m.room),
+          list.map((m) => m.sha),
+          list.map((m) => m.body),
+        ],
+      )
+    for (const t of want(rows.tracks, (t) => t.sha, p.tracks)) {
+      await sql.query('delete from atelier_next.tracks where sha=$1', [t.sha])
+      await sql.query('insert into atelier_next.tracks(sha,chapter,d) values ($1,$2,$3)', [
+        t.sha,
+        t.chapter,
+        JSON.stringify(t.d),
+      ])
+      await sql.query(
+        `insert into atelier_next.track_rooms(sha,n,body)
+         select $1,n-1,body from unnest($2::bytea[]) with ordinality as x(body,n)`,
+        [t.sha, t.pieces],
+      )
+    }
+    if (remove) {
+      await sql.query('delete from atelier_next.entries where id=any($1)', [p.entries.gone])
+      await sql.query('delete from atelier_next.files where sha=any($1)', [p.files.gone])
+      await sql.query('delete from atelier_next.tracks where sha=any($1)', [p.tracks.gone])
+      await sql.query("delete from atelier_next.maps where chapter||' '||room=any($1)", [p.maps.gone])
+    }
+    await sql.query('update atelier_next.state set rev=rev+1,synced=now()')
+    const { entries, chapters, files, tracks, maps: m } = p
+    const note = { entries, chapters, files: files.add, tracks: tracks.add, maps: m.add.length, remove }
+    await sql.query('insert into atelier_next.syncs(d) values ($1)', [JSON.stringify(note)])
+    await sql.query('commit')
+  } catch (e) {
+    await sql.query('rollback')
+    throw e
+  } finally {
+    sql.release()
+  }
+}

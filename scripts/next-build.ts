@@ -1,0 +1,557 @@
+// Works out every row of the new site from the folder of verified files. Reads only. Anything that
+// does not add up stops the run: a wrong checksum, a timing that does not match, a change that cannot
+// be found in the file, or a place without a sentence.
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
+import {
+  INP,
+  TIME,
+  clock,
+  command,
+  fingerprints,
+  flat,
+  rooms,
+  signature,
+  split,
+  times,
+  type Fingerprint,
+  type Kind,
+  type Reads,
+} from '../next/core.js'
+import { hash } from '../server/core.js'
+import {
+  CHAPTERS,
+  readNames,
+  roomsAt,
+  textKey,
+  versionOf,
+  type Official,
+  type Text,
+} from '../server/next-official.js'
+import type { Base, Chapter, Entry, Ours, TrackInfo } from '../server/next-data.js'
+import { apply, diff, whole, type Block as Change, type Files } from './next-diff.js'
+import { cut, mapOf, type RoomMap, type Track } from './next-routes.js'
+
+/** Raise this when the way routes are cut changes, so that a sync replaces the pieces. */
+const CUTTER = 2
+
+type Clock = { 种类: Kind; 时间: string; 帧: number } | null
+type Row = {
+  章: string
+  上游: { 计时: Clock; 'SHA-256': string }
+  我们: { 计时: Clock; 文件名: string; 'SHA-256': string; 比上游快几帧: number }
+  改动: { 房间: string; 帧: number; 谁找到的: string; 日期: string; 单处文件: string; 状态: string }[]
+  核对: { 实机: string }
+  附属文件: string[]
+}
+/** What the folder does not say. Kept next to the database, never in the repository. */
+export type Extra = {
+  /** Part of a finder's name in the list, and the name the site shows. */
+  who: [part: string, name: string][]
+  texts: Record<string, { how: string; detail?: string }>
+  notes: Record<
+    string,
+    Pick<Entry, 'alone' | 'with' | 'alone_note' | 'checked_with'> & { replayed?: 'game' | 'simulator' | null }
+  >
+  /** Chapters whose run in the real game could not be judged, and why. */
+  unclear: Record<string, string>
+  /** `at` is the commit of the official file the lead was found on. */
+  leads: (Pick<Entry, 'id' | 'chapter' | 'rooms' | 'frames' | 'how' | 'by' | 'date' | 'gap'> &
+    Pick<Entry, 'gap_size' | 'tried' | 'sure'> & { at: string })[]
+  /** Changes the official version has by now, as they were: `at` as above, `file` is their download. */
+  kept: (Pick<Entry, 'id' | 'chapter' | 'frames' | 'how' | 'detail' | 'by' | 'date' | 'checks'> & {
+    at: string
+    file: string
+  })[]
+}
+export type Rows = {
+  entries: Entry[]
+  chapters: Chapter[]
+  files: { sha: string; chapter: string; name: string; body: Buffer }[]
+  tracks: { sha: string; chapter: string; d: TrackInfo; pieces: Buffer[] | null }[]
+  maps: { chapter: string; room: string; sha: string; body: Buffer }[]
+  /** What to tell whoever runs the command. */
+  notes: string[]
+}
+export class Refused extends Error {}
+function must(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new Refused(message)
+}
+
+const unsplit = (lines: string[]) => lines.join('\n')
+const names = (label: string, known: Set<string>) =>
+  [...new Set(label.split(/[^\w-]+/).filter((w) => known.has(w)))].sort()
+/** `r-01 前一处` is the first of two changes in r-01. */
+const partOf = (label: string) => /\s(\S*处)$/.exec(label)?.[1]
+const inBlock = (b: Change, file: string, from: number, length: number) =>
+  b.file === file && from <= b.from && b.from <= from + length
+const shift = (blocks: Change[]) => blocks.reduce((n, b) => n + b.new.length - b.old.length, 0)
+const gzip = (o: unknown) => gzipSync(JSON.stringify(o), { level: 9 })
+
+/** Every command in these lines: whatever is neither keys, nor a comment, nor a breakpoint. */
+const commandsIn = (lines: string[]) =>
+  lines
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#') && !l.startsWith('***') && !INP.test(l) && !TIME.test(l))
+    .map(command)
+
+/** The sentences: lines like `-1f [r-01、r-02，3 旗]: …` under a line that starts with the chapter. */
+function sentences(folder: string) {
+  const out: { chapter: string; rooms: string[]; flag?: string; frames: number; how: string }[] = []
+  // Older files stay in the folder. The newest is the one in use.
+  const written = (name: string) => Math.floor(statSync(join(folder, name)).mtimeMs / 1000)
+  const [name] = readdirSync(folder)
+    .filter((n) => /\d处.*说明汇总\.txt$/.test(n))
+    .sort((a, b) => written(b) - written(a) || (a < b ? 1 : -1))
+  must(name, '没有找到各章优化说明汇总')
+  let chapter = ''
+  for (const line of split(readFileSync(join(folder, name), 'utf8'))) {
+    chapter = /^-\d+f (\d[ABC]?) \d+:/.exec(line)?.[1] ?? chapter
+    const m = /^-(\d+)f \[(.+?)(?:，(.+?))?\]: (.+)$/.exec(line)
+    if (m) out.push({ chapter, frames: +m[1], rooms: m[2].split('、').sort(), flag: m[3], how: m[4] })
+  }
+  return { name, lines: out }
+}
+
+export async function build(
+  folder: string,
+  extra: Extra,
+  official: Record<string, Official>,
+  before: { entries: Entry[]; tracks: Map<string, string> },
+  textAt: (commit: string, path: string) => Promise<Text>,
+  say: (line: string) => void = () => {},
+): Promise<Rows> {
+  const read = (name: string) => {
+    must(existsSync(join(folder, name)), `缺文件：${name}`)
+    return readFileSync(join(folder, name))
+  }
+  const list = JSON.parse(read('fastest.json').toString()) as { 合计快几帧: number; 章: Row[] }
+  const row = new Map(list.章.map((x) => [x.章, x]))
+  const { name: words, lines: said } = sentences(folder)
+  const used = new Set<(typeof said)[number]>()
+  const files = new Map<string, Rows['files'][number]>()
+  const keep = (chapter: string, name: string, body: Buffer) => {
+    const sha = hash(body)
+    if (!files.has(sha)) files.set(sha, { sha, chapter, name, body })
+    return { sha, name: files.get(sha)!.name }
+  }
+  const signed = (finder: string) => {
+    const found = finder.split(/[；;、]/).map((part) => {
+      const known = extra.who.find(([word]) => part.includes(word))
+      must(known, `不认识的署名：${part}`)
+      return known[1]
+    })
+    return [...new Set(found)]
+  }
+  const versionAt = (chapter: string, commit: string) => {
+    const n = official[chapter].history.v.findIndex((v) => v[3] === commit)
+    must(n >= 0, `${chapter}：官方历史里没有提交 ${commit}`)
+    return n
+  }
+  const openFiles = async (chapter: string, n: number): Promise<Files> => {
+    const [, , , commit, path, , key] = official[chapter].history.v[n]
+    const text = await textAt(commit, path)
+    must(textKey(text) === key, `${chapter}：取到的官方文件和历史对不上（${commit.slice(0, 7)}）`)
+    return { name: path, lines: text.lines, reads: text.reads }
+  }
+  const baseOf = (chapter: string, n: number, f: Files): Base => {
+    const [date, by, , commit, path, , text] = official[chapter].history.v[n]
+    const all = times(f.lines)
+    const timing: Kind = all['文件计时'] ? '文件计时' : '章节计时'
+    must(all[timing], `${chapter}：官方文件里没有计时`)
+    return { ...all[timing], timing, file: path, commit, date: date.slice(0, 10), by, text }
+  }
+  /** How far into the chapter a line is played. */
+  const played = (f: Files) => {
+    const at = new Map<string, number>()
+    flat(f.lines, f.reads, f.name).forEach(([, file, line], i) => {
+      if (!at.has(file + line)) at.set(file + line, i)
+    })
+    return (file: string, line: number) => at.get(file + line) ?? 0
+  }
+  /** Where the changed rooms sit, and their keys before and after. */
+  const shape = (f: Files, blocks: Change[]) => {
+    const was = rooms(flat(f.lines, f.reads, f.name))
+    const done = apply(f, blocks)
+    const now = new Map(fingerprints(rooms(flat(done.lines, done.reads, done.name))))
+    const changed = was.filter((r) => now.get(r.id) !== r.h)
+    return {
+      rooms: [...new Set(changed.map((r) => r.id.split('#')[0]))],
+      before: changed.map((r): Fingerprint => [r.id, r.h]),
+      after: changed.map((r): Fingerprint => [r.id, now.get(r.id)!]),
+      places: Object.fromEntries(
+        changed.map((r) => [r.id, [r.file, r.line, r.raw.length] as [string, number, number]]),
+      ),
+    }
+  }
+  /** On which line of each changed room, as our chapter file has it, the change starts. */
+  const startsOf = (places: Entry['places'], own: Change[], all: Change[]) =>
+    Object.fromEntries(
+      Object.entries(places).map(([room, [file, line, length]]) => {
+        const inside = all.filter((b) => inBlock(b, file, line, length))
+        const first = own.filter((b) => inBlock(b, file, line, length)).sort((a, b) => a.from - b.from)[0]
+        return [room, first ? first.from - line + shift(inside.filter((b) => b.from < first.from)) : 0]
+      }),
+    )
+
+  const entries: Entry[] = []
+  const chapters: Chapter[] = []
+  let total = 0
+  for (const id of CHAPTERS) {
+    const x = row.get(id)
+    must(x, `清单里没有 ${id}`)
+    const o = official[id]
+    must(o, `官方历史里没有 ${id}`)
+    // The official version the list was made against: this file and everything it reads.
+    const reads = new Set<string>()
+    for (const todo = [...x.附属文件]; todo.length;) {
+      const name = todo.pop()!
+      if (reads.has(name)) continue
+      reads.add(name)
+      todo.push(...(row.get(name.slice(0, -4))?.附属文件 ?? []))
+    }
+    const sha = (name: string) => {
+      const other = row.get(name.slice(0, -4))
+      must(other, `清单里没有 ${name}`)
+      return other.上游['SHA-256'].slice(0, 12)
+    }
+    const n = versionOf(o, [x.上游['SHA-256'].slice(0, 12), ...[...reads].sort().map(sha)].join('-'))
+    must(n >= 0, `${id}：清单写的官方版不在官方历史里`)
+    const f = await openFiles(id, n)
+    const base = baseOf(id, n, f)
+    must(
+      x.上游.计时?.帧 === base.frames && x.上游.计时.时间 === base.time,
+      `${id}：清单写的官方计时和文件不一致`,
+    )
+    const sig = signature(roomsAt(o, n))
+    const body = read(x.我们.文件名)
+    must(hash(body) === x.我们['SHA-256'], `${id}：${x.我们.文件名} 的 SHA-256 和清单不一致`)
+    const ran = /^通过 (\d{4}-\d\d-\d\d)/.exec(x.核对.实机)?.[1]
+    const live = x.改动.filter((c) => c.状态 === '在用')
+    const saved = live.reduce((sum, c) => sum + c.帧, 0)
+    must(
+      saved === x.我们.比上游快几帧,
+      `${id}：在用的改动加起来是 ${saved} 帧，清单写的是 ${x.我们.比上游快几帧} 帧`,
+    )
+    total += saved
+    const chapter: Chapter = {
+      id,
+      ours: [],
+      commands: [...new Set(commandsIn([f.lines, ...Object.values(f.reads)].flat()))].sort(),
+      // When the file that ran is the official one, the result is about the official version.
+      tested: live.length ? { sig: '', date: '' } : { sig, date: ran ?? '', note: extra.unclear[id] },
+    }
+    chapters.push(chapter)
+    if (!live.length) {
+      must(x.我们['SHA-256'] === x.上游['SHA-256'], `${id}：没有在用的改动，文件却和官方版不同`)
+      must(ran || extra.unclear[id], `${id}：没有写实机跑得怎么样`)
+      continue
+    }
+    must(ran, `${id}：收录版还没过实机，先不放`)
+    const lines = split(body.toString())
+    const mine = times(lines)[base.timing]
+    must(mine && mine.frames === base.frames - saved, `${id}：文件里的计时和清单不一致`)
+    must(
+      mine.frames === x.我们.计时?.帧 && mine.time === clock(mine.frames),
+      `${id}：文件里的计时和清单不一致`,
+    )
+
+    // Which lines each change replaces. Its own file says so when it has one.
+    const known = new Set(o.history.v[n][5].map((k) => o.history.h[k].split('|')[0].split('#')[0]))
+    const named = live.map((c) => names(c.房间, known))
+    const singles = live.map((c) => (c.单处文件 ? split(read(c.单处文件).toString()) : null))
+    const own: Change[][] = live.map((c, i) => {
+      if (!singles[i]) return []
+      const others = new Set(named.filter((_, j) => j !== i).flat())
+      const blocks = diff(f, singles[i]).filter((b) => {
+        const room = b.room.split('#')[0]
+        return named[i].includes(room) || !others.has(room)
+      })
+      must(blocks.length, `${id} ${c.房间}：单处文件和官方版没有不同`)
+      return blocks
+    })
+    // The rest of the chapter file belongs to the changes that have no file of their own.
+    const claimed = own.flat()
+    const rest = diff(apply(f, claimed), lines).map((b) => {
+      let from = b.from
+      for (const c of claimed.filter((c) => c.file === b.file).sort((p, q) => p.from - q.from)) {
+        if (from < c.from) break
+        from -= c.new.length - c.old.length
+        must(from >= c.from + c.old.length, `${id}：有两处改动叠在一起，分不开（${b.room}）`)
+      }
+      return { ...b, from, to: from + b.old.length - 1 }
+    })
+    for (const b of rest) {
+      const at = live.flatMap((_, i) => (!singles[i] && named[i].includes(b.room.split('#')[0]) ? [i] : []))
+      must(
+        at.length === 1,
+        `${id}：${b.room} 里有一处不同，清单里${at.length ? '有两条' : '没有'}认领它的改动`,
+      )
+      own[at[0]].push(b)
+    }
+    const all = own.flat()
+    const same = apply(f, all)
+    const ours = rooms(flat(lines, f.reads, f.name))
+    must(
+      signature(fingerprints(rooms(flat(same.lines, same.reads, same.name)))) ===
+        signature(fingerprints(ours)),
+      `${id}：各处改动拼回去，和整章的文件不一样`,
+    )
+
+    const made = live.map((c, i) => {
+      const s = shape(f, own[i])
+      const about = said.filter(
+        (t) => t.chapter === id && t.frames === c.帧 && t.rooms.join() === [...s.rooms].sort().join(),
+      )
+      // Two changes of the same size in the same room are told apart by their order.
+      const twins = live.flatMap((d, j) => (d.帧 === c.帧 && named[j].join() === named[i].join() ? [j] : []))
+      const text = singles[i] ? about[Math.min(twins.indexOf(i), about.length - 1)] : undefined
+      if (text) used.add(text)
+      return { c, blocks: own[i], s, text, single: singles[i] }
+    })
+    /** Same place, same keys: the same entry as last time. */
+    const old = before.entries.filter((e) => e.chapter === id && e.status !== 'lead')
+    const stem = (m: (typeof made)[number]) => {
+      const nth = { 前一处: '1', 后一处: '2' }[partOf(m.c.房间) ?? '']
+      const parts = m.c.单处文件
+        ? m.c.单处文件.replace(/^.*\//, '').replace(/_\d+f\.tas$/, '')
+        : [id, m.s.rooms[0], ...m.s.rooms.slice(1).slice(-1)].join('_')
+      return (nth ? [id, m.s.rooms[0], nth].join('_') : parts).toLowerCase().replaceAll('_', '-')
+    }
+    const ids = made.map((m) => old.find((e) => JSON.stringify(e.after) === JSON.stringify(m.s.after))?.id)
+    const gone = new Set([...extra.kept.map((e) => e.id), ...extra.leads.map((e) => e.id)])
+    made.forEach((m, i) => {
+      if (ids[i]) return
+      let want = stem(m)
+      for (let k = 2; ids.includes(want) || gone.has(want); k++) want = `${stem(m)}-${k}`
+      ids[i] = want
+    })
+    const at = played(f)
+    const first = own.map((blocks) => Math.min(...blocks.map((b) => at(b.file, b.from))))
+    const done: Entry[] = made.map((m, i) => {
+      const id2 = ids[i]!
+      const note = extra.notes[id2] ?? {}
+      const words = m.text ?? extra.texts[id2]
+      must(words, `${id2}：没有说明。在说明汇总里补一行，或者写进 extra.json 的 texts`)
+      const group = [i, ...(note.with ?? []).map((w) => ids.indexOf(w))]
+      must(!group.includes(-1), `${id2}：要一起用的那一处不在这一章里`)
+      const together = group.flatMap((k) => own[k])
+      const frames = group.reduce((sum, k) => sum + live[k].帧, 0)
+      // The file to download: the one that was replayed when there is one, else put together here.
+      const put = whole(f, together, base.frames, base.frames - frames)
+      const print = (l: string[]) => signature(fingerprints(rooms(flat(l, f.reads, f.name))))
+      const replayed = made.find((q) => q.single && print(q.single) === print(put))
+      const inOrder = [...group].sort((p, q) => first[p] - first[q])
+      const single = group.length === 1 ? replayed?.c.单处文件 : undefined
+      const parts = inOrder.flatMap((k) => (group.length > 1 ? made[k].s.rooms[0] : made[k].s.rooms))
+      const alone = live.length === 1
+      const file = alone
+        ? keep(id, x.我们.文件名, body)
+        : single
+          ? keep(id, single.replace(/^.*\//, ''), read(single))
+          : keep(id, `${id}_${parts.join('_')}_${frames}f.tas`, Buffer.from(unsplit(replayed?.single ?? put)))
+      const n2 = m.s.rooms.length
+      return {
+        id: id2,
+        chapter: id,
+        rooms: m.s.rooms,
+        part: partOf(m.c.房间),
+        order: first[i],
+        frames: m.c.帧,
+        status: 'verified',
+        how: words.how,
+        by: signed(m.c.谁找到的),
+        date: m.c.日期,
+        base,
+        before: m.s.before,
+        after: m.s.after,
+        alone: note.alone !== undefined ? note.alone : m.single || alone ? true : null,
+        with: note.with ?? [],
+        detail: 'detail' in words ? words.detail : undefined,
+        flag: m.text?.flag,
+        alone_note:
+          note.alone_note ??
+          (n2 > 1 ? `${'零一两三四五六七八九'[n2] ?? n2}间要一起套，整章快 ${m.c.帧} 帧` : undefined),
+        checked_with: note.checked_with,
+        checks: { simulator: ran, game: ran },
+        blocks: m.blocks,
+        places: m.s.places,
+        starts: startsOf(m.s.places, m.blocks, all),
+        download: {
+          ...file,
+          frames: base.frames - frames,
+          time: clock(base.frames - frames),
+          needs: readNames(split(files.get(file.sha)!.body.toString())),
+          replayed: replayed || alone ? 'game' : (note.replayed ?? null),
+        },
+      }
+    })
+    entries.push(...done)
+    chapter.ours.push({
+      ...mine,
+      ...keep(id, x.我们.文件名, body),
+      timing: base.timing,
+      date: live
+        .map((c) => c.日期)
+        .sort()
+        .at(-1)!,
+      by: [...new Set(live.flatMap((c) => signed(c.谁找到的)))].join('、'),
+      sig: signature(fingerprints(ours)),
+      rooms: fingerprints(ours),
+      reads: readNames(lines),
+      base: { commit: base.commit, date: base.date, text: base.text, sig },
+      simulator: ran,
+      game: ran,
+    } satisfies Ours)
+  }
+  must(total === list.合计快几帧, `各章加起来是 ${total} 帧，清单写的合计是 ${list.合计快几帧} 帧`)
+  const notes = [`说明用的是 ${words}`]
+  for (const t of said.filter((t) => !used.has(t)))
+    notes.push(`说明里有一句没有对应的改动，没用上：${t.chapter} ${t.rooms.join('、')} -${t.frames}f`)
+
+  // Changes the official version made as well. They stay as they were when they were found.
+  for (const k of extra.kept) {
+    const n = versionAt(k.chapter, k.at)
+    const f = await openFiles(k.chapter, n)
+    const base = baseOf(k.chapter, n, f)
+    const body = readFileSync(k.file)
+    const lines = split(body.toString())
+    const timing = times(lines)[base.timing]
+    must(timing?.frames === base.frames - k.frames, `${k.id}：文件里的计时不对`)
+    const blocks = diff(f, lines)
+    const { at, file, ...words } = k
+    const s = shape(f, blocks)
+    entries.push({
+      ...words,
+      status: 'verified',
+      order: Math.min(...blocks.map((b) => played(f)(b.file, b.from))),
+      base,
+      ...s,
+      alone: true,
+      with: [],
+      blocks,
+      starts: startsOf(s.places, blocks, blocks),
+      download: {
+        ...timing,
+        ...keep(k.chapter, k.file.replace(/^.*[\\/]/, ''), body),
+        needs: readNames(lines),
+        replayed: 'game',
+      },
+    })
+  }
+  for (const x of list.章)
+    for (const c of x.改动.filter((c) => c.状态 !== '在用')) {
+      const [room] = names(c.房间, new Set(c.房间.split(/[^\w-]+/)))
+      const have = [...entries, ...before.entries].some((e) => e.chapter === x.章 && e.rooms.includes(room))
+      must(
+        have,
+        `${x.章} ${c.房间}：清单写着「${c.状态.slice(0, 12)}」，库里和 extra.json 的 kept 里都没有它`,
+      )
+    }
+  for (const lead of extra.leads) {
+    const { at, ...words } = lead
+    const n = versionAt(lead.chapter, at)
+    const f = await openFiles(lead.chapter, n)
+    // Some labels carry the visit: r-01 (0), r-01 (1). A lead that names r-01 means all of them.
+    const found = rooms(flat(f.lines, f.reads, f.name)).filter((r) =>
+      lead.rooms.some((id) => r.id === id || r.id.replace(/ \(\d+\)$/, '') === id),
+    )
+    must(found.length >= lead.rooms.length, `${lead.id}：官方文件里找不到 ${lead.rooms.join('、')}`)
+    entries.push({
+      ...words,
+      status: 'lead',
+      order: played(f)(found[0].file, found[0].line),
+      base: { ...baseOf(lead.chapter, n, f), file: found[0].file },
+      before: fingerprints(found),
+      places: Object.fromEntries(found.map((r) => [r.id, [r.file, r.line, r.raw.length]])),
+    })
+  }
+  const twice = entries.map((e) => e.id).filter((id, i, a) => a.indexOf(id) !== i)
+  must(!twice.length, `编号重了：${twice.join('、')}`)
+  for (const e of entries)
+    must(!/果冻/.test(JSON.stringify([e.how, e.detail, e.tried])), `${e.id}：梦境块写成了果冻块`)
+
+  /* ---------- maps and routes ---------- */
+  const maps: Rows['maps'] = []
+  const plans = new Map<string, { made: string; rooms: Map<string, RoomMap> }>()
+  for (const id of CHAPTERS) {
+    const raw = read(`routes/rooms/${id}.json`)
+    const list = (JSON.parse(raw.toString()) as { rooms: RoomMap[] }).rooms
+    plans.set(id, { made: hash(raw).slice(0, 12), rooms: new Map(list.map((r) => [r.name, r])) })
+    for (const r of list) {
+      const drawn = JSON.stringify(mapOf(r))
+      maps.push({
+        chapter: id,
+        room: r.name,
+        sha: hash(drawn).slice(0, 12),
+        body: gzipSync(drawn, { level: 9 }),
+      })
+    }
+  }
+  const tracks: Rows['tracks'] = []
+  const index = JSON.parse(read('routes/index.json').toString()) as {
+    章: string
+    版本: string
+    提交?: string
+    sha256: string
+    总计时: number
+    计时种类: Kind
+    路线: string
+  }[]
+  for (const [i, t] of index.entries()) {
+    const sha = t.sha256.slice(0, 12)
+    const o = official[t.章]
+    const plan = plans.get(t.章)!
+    const raw = read('routes/' + t.路线)
+    const made = `${CUTTER}-${hash(raw).slice(0, 12)}-${plan.made}`
+    let lines: string[]
+    let reads: Reads
+    let path = t.章 + '.tas'
+    let commit: string | undefined
+    if (t.提交) {
+      const n = o.history.v.findIndex((v) => v[3].startsWith(t.提交!))
+      must(n >= 0, `${t.章}：官方历史里没有提交 ${t.提交}`)
+      // The commit the list names is the last one that touched the file; a file it reads may be newer.
+      const at = o.history.v.findLastIndex((v) => v[6].startsWith(sha))
+      const f = await openFiles(t.章, at < 0 ? n : at)
+      ;({ lines, reads, name: path } = f)
+      commit = o.history.v[at < 0 ? n : at][3]
+    } else {
+      const ours = chapters.find((c) => c.id === t.章)!.ours.find((v) => v.sha === t.sha256)
+      must(ours, `路线 ${t.路线} 对应的文件不是现在的收录版`)
+      const n = versionAt(t.章, ours.base.commit)
+      ;({ reads, name: path } = await openFiles(t.章, n))
+      lines = split(files.get(t.sha256)!.body.toString())
+    }
+    must(hash(unsplit(lines)) === t.sha256, `${t.路线}：和它对应的 .tas 对不上`)
+    must(times(lines)[t.计时种类]?.frames === t.总计时, `${t.路线}：计时和 .tas 对不上`)
+    if (before.tracks.get(sha) === made) {
+      tracks.push({ sha, chapter: t.章, d: { made } as TrackInfo, pieces: null })
+      continue
+    }
+    const track = JSON.parse(raw.toString()) as Track
+    const timed = track.t.split('1').length - 1 + track.没放的
+    must(timed === t.总计时, `${t.路线}：逐帧加起来 ${timed} 帧，应该是 ${t.总计时} 帧`)
+    const { visits, labels, without } = cut(track, flat(lines, reads, path), plan.rooms)
+    tracks.push({
+      sha,
+      chapter: t.章,
+      d: {
+        made,
+        source: commit ? 'official' : 'atelier',
+        commit,
+        frames: t.总计时,
+        labels,
+        rooms: visits.map((v) => v.name),
+        without,
+      },
+      pieces: visits.map((v) => gzip(v.body)),
+    })
+    say(`路线 ${i + 1}/${index.length}`)
+  }
+  for (const c of chapters)
+    if (c.ours.length && !tracks.some((t) => t.sha === c.ours[0].sha.slice(0, 12)))
+      notes.push(`${c.id}：收录版的路线还没导出，页面上先只比按键`)
+  return { entries, chapters, files: [...files.values()], tracks, maps, notes }
+}
