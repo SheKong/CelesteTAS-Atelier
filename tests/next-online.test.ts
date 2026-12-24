@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { seed } from '../scripts/fixtures.js'
 import { local } from '../scripts/local.js'
-import { account, accountSql, keep, verifier } from '../scripts/next-online.js'
+import { account, accountSql, keep, putBack, verifier } from '../scripts/next-online.js'
 import { Refused } from '../scripts/next-build.js'
 import { DB, pool, tables } from '../server/store.js'
 
@@ -74,13 +74,38 @@ test('the account reads the old tables, writes only the new ones, and a backup c
     update atelier_next.state set rev=rev+1; delete from atelier_next.syncs`)
   await assert.rejects(at('atelier_sync', 'wrong').query('select 1'), /password authentication failed/)
 
+  await mine.query(`insert into atelier_next.entries values ('x','1A','lead','{"id":"x","how":"一\\n二"}','{"a":[1,null]}');
+    insert into atelier_next.files values (repeat('a',64),'1A','1A.tas','\\x00ff0a');
+    insert into atelier_next.tracks values (repeat('b',12),'1A','{}');
+    insert into atelier_next.track_rooms select repeat('b',12),n,'\\x1f8b' from generate_series(0,1200) n;
+    insert into atelier_next.syncs(d) values ('{"n":1}'),('{"n":2}')`)
+  const all = async () =>
+    (
+      await mine.query(`select (select json_agg(t order by id) from atelier_next.entries t) as entries,
+        (select json_agg(t) from atelier_next.files t) as files,
+        (select json_agg(t order by n) from atelier_next.track_rooms t) as pieces,
+        (select json_agg(t order by id) from atelier_next.syncs t) as syncs,
+        (select rev from atelier_next.state) as rev`)
+    ).rows[0]
+  const before = await all()
+
   const folder = mkdtempSync(join(tmpdir(), 'atelier-'))
   const said: string[] = []
   const dir = await keep(mine, folder, (s) => said.push(s), 55693)
   assert(said.some((s) => /逐行都一样/.test(s)))
   assert(!said.some((s) => s.includes('✗')), said.join('\n'))
+  assert(said.includes('  ✓ 路线，按房间：线上 1201，备份 1201，恢复后 1201'))
   assert(existsSync(join(dir, 'manifest.json')))
   eq(readdirSync(folder).length, 1, 'the second copy is gone')
+
+  // The new tables go back to that day, and what is written afterwards gets a number of its own.
+  await mine.query(`update atelier_next.entries set status='verified'; delete from atelier_next.tracks;
+    insert into atelier_next.files values (repeat('c',64),'1A','new.tas','\\x00');
+    insert into atelier_next.syncs(d) values ('{"n":3}'); update atelier_next.state set rev=7`)
+  await putBack(mine, dir)
+  eq(await all(), { ...before, rev: 8 })
+  const { id } = (await mine.query(`insert into atelier_next.syncs(d) values ('{}') returning id`)).rows[0]
+  assert(!before.syncs.some((s: { id: number }) => s.id === id))
   await mine.end()
   await host.end()
 })

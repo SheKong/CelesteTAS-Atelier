@@ -124,7 +124,7 @@ export function plan(rows: Rows, have: Stored, seeds: string[]) {
 export type Plan = ReturnType<typeof plan>
 
 /** The plan in words, a line for each thing that would change. */
-export function describe(p: Plan, rows: Rows, have: Stored) {
+export function describe(p: Plan, rows: Rows, have: Stored, remove = false) {
   const out: string[] = []
   const entry = new Map(rows.entries.map((e) => [e.id, e]))
   const line = (e: Entry) => {
@@ -132,16 +132,18 @@ export function describe(p: Plan, rows: Rows, have: Stored) {
     return `${where}  ${e.status === 'lead' ? '可能省 ' : '-'}${e.frames}f  ${e.how}`
   }
   const { add, change, gone } = p.entries
-  out.push(`优化点：新增 ${add.length}，改 ${change.length}，清单里没有了 ${gone.length}`)
+  const left = remove ? '删掉' : '清单里没有了'
+  out.push(`优化点：新增 ${add.length}，改 ${change.length}，${left} ${gone.length}`)
   if (add.length > 12) {
     const done = add.filter((id) => entry.get(id)!.status !== 'lead').length
     out.push(`  新增的里面，做成的 ${done} 处，线索 ${add.length - done} 条`)
   } else for (const id of add) out.push(`  + ${id}：${line(entry.get(id)!)}`)
   for (const id of change) {
-    const e = entry.get(id)!
-    out.push(`  ~ ${id}：${differ(have.entries.get(id)!, { ...brief(e), ...detail(e) })}`)
+    const [was, e] = [have.entries.get(id)!, entry.get(id)!]
+    out.push(`  ~ ${id}：${differ(was, { ...brief(e), ...detail(e) })}`)
+    if (was.how !== e.how) out.push(`      现在写成：${e.how}`)
   }
-  for (const id of gone) out.push(`  ? ${id}：${line(have.entries.get(id)!)}`)
+  for (const id of gone) out.push(`  ${remove ? '-' : '?'} ${id}：${line(have.entries.get(id)!)}`)
   const chapter = new Map(rows.chapters.map((c) => [c.id, c]))
   const time = (c: Chapter) => (c.ours[0] ? `收录版 ${c.ours[0].time}（${c.ours[0].frames}）` : '没有收录版')
   out.push(`各章：新增 ${p.chapters.add.length}，改 ${p.chapters.change.length}`)
@@ -151,7 +153,7 @@ export function describe(p: Plan, rows: Rows, have: Stored) {
     out.push(`  ~ ${id}：${same ? `${time(is)}，改了${differ(was, is)}` : `${time(was)} -> ${time(is)}`}`)
   }
   const count = (name: string, q: Plan['files'], unit: string) => {
-    const old = q.gone.length ? `，用不着了 ${q.gone.length} ${unit}` : ''
+    const old = q.gone.length ? `，${remove ? '删掉' : '用不着了'} ${q.gone.length} ${unit}` : ''
     out.push(`${name}：新增 ${q.add.length} ${unit}，改 ${q.change.length} ${unit}${old}`)
   }
   count('.tas 文件', p.files, '份')

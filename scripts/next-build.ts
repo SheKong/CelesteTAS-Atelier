@@ -35,6 +35,12 @@ import { cut, mapOf, type RoomMap, type Track } from './next-routes.js'
 
 /** Raise this when the way routes are cut changes, so that a sync replaces the pieces. */
 const CUTTER = 2
+/** Words of the list for which the site has its own. */
+const WORDS: [theirs: RegExp, ours: string][] = [
+  [/照[搬抄](?:官方版?)?/g, '接续官方版'],
+  [/果冻块?/g, '梦境块'],
+]
+const inOurWords = (text: string) => WORDS.reduce((s, [theirs, ours]) => s.replace(theirs, ours), text)
 
 type Clock = { 种类: Kind; 时间: string; 帧: number } | null
 type Row = {
@@ -109,7 +115,9 @@ function sentences(folder: string) {
   for (const line of split(readFileSync(join(folder, name), 'utf8'))) {
     chapter = /^-\d+f (\d[ABC]?) \d+:/.exec(line)?.[1] ?? chapter
     const m = /^-(\d+)f \[(.+?)(?:，(.+?))?\]: (.+)$/.exec(line)
-    if (m) out.push({ chapter, frames: +m[1], rooms: m[2].split('、').sort(), flag: m[3], how: m[4] })
+    if (!m) continue
+    const [, frames, where, flag, how] = m
+    out.push({ chapter, frames: +frames, rooms: where.split('、').sort(), flag, how: inOurWords(how) })
   }
   return { name, lines: out }
 }
@@ -469,8 +477,11 @@ export async function build(
   }
   const twice = entries.map((e) => e.id).filter((id, i, a) => a.indexOf(id) !== i)
   must(!twice.length, `编号重了：${twice.join('、')}`)
-  for (const e of entries)
-    must(!/果冻/.test(JSON.stringify([e.how, e.detail, e.tried])), `${e.id}：梦境块写成了果冻块`)
+  for (const e of entries) {
+    const text = JSON.stringify([e.how, e.detail, e.tried])
+    for (const [theirs, ours] of WORDS)
+      must(text.search(theirs) < 0, `${e.id}：说明里的“${text.match(theirs)?.[0]}”要写成“${ours}”`)
+  }
 
   /* ---------- maps and routes ---------- */
   const maps: Rows['maps'] = []

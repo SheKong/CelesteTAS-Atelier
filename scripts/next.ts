@@ -5,9 +5,11 @@
 //   npm run next -- history <clone>          reads a clone of the official repository, needed once
 //   npm run next -- account <ref> <region>   makes this computer an account on the public site's database
 //                                            (--new: with a new password)
-//   npm run next -- backup                   copies the public site's old tables here and tries the copy
+//   npm run next -- backup                   copies the public site's tables here and tries the copy
+//   npm run next -- restore <backup>         makes the new tables what they were in that backup
+//                                            (only with --write)
 //
-// sync goes to the database on this computer unless --online is given.
+// sync and restore go to the database on this computer unless --online is given.
 // --extra <folder> is where extra.json and official.json are (.local/next by default).
 // --remove also deletes what is no longer in the list.
 import { spawnSync } from 'node:child_process'
@@ -18,7 +20,7 @@ import { pool } from '../server/store.js'
 import { CHAPTERS, checkOfficial, gather, officialFile, type Text } from '../server/next-official.js'
 import { Refused, build, type Extra } from './next-build.js'
 import { history } from './next-history.js'
-import { account, keep, online } from './next-online.js'
+import { account, keep, online, putBack } from './next-online.js'
 import { describe, load, plan, total, write, type Seeds } from './next-sync.js'
 import { local } from './local.js'
 
@@ -119,8 +121,8 @@ async function sync() {
       have,
       CHAPTERS.filter((id) => !have.official.has(id)),
     )
-    for (const line of describe(p, rows, have)) say(line)
     const remove = flag('remove')
+    for (const line of describe(p, rows, have, remove)) say(line)
     const left = p.entries.gone.length + p.files.gone.length + p.tracks.gone.length + p.maps.gone.length
     if (left && !remove) say('清单里没有了的先留着。要一起删，加上 --remove')
     if (!total(p, remove)) say('和库里一样，不用写。')
@@ -166,9 +168,21 @@ try {
     const { db, where } = await online(extraAt)
     say(`库：${where}`)
     await keep(db, '.local/backup', say).finally(() => db.end())
+  } else if (command === 'restore') {
+    if (!folder || !existsSync(join(folder, 'next'))) throw new Refused('要写明是哪个备份文件夹')
+    const { db, where, close } = await database()
+    try {
+      say(`库：${where}`)
+      if (flag('write')) {
+        for (const line of await putBack(db, resolve(folder))) say(line)
+        say('换回去了。')
+      } else say('会把新表整个换成这份备份里的样子，旧表不动。确定的话，加上 --write 再跑一遍。')
+    } finally {
+      await close()
+    }
   } else
     throw new Refused(
-      '可用的命令：sync <清单文件夹>，history <官方仓库副本>，account <项目编号> <地区>，backup',
+      '可用的命令：sync <清单文件夹>，history <官方仓库副本>，account <项目编号> <地区>，backup，restore <备份文件夹>',
     )
 } catch (e) {
   if (e instanceof Refused) {

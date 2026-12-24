@@ -32,21 +32,23 @@ npm run next -- sync <清单文件夹> --write    # 看过没问题，真写
 - 同一份跑两遍，第二遍什么都不会多出来。清单里没有了的先留着，加 `--remove` 才删。
 - 文件的 SHA-256、计时、每处改动拼回整章、逐帧路线的帧数，有一样对不上就不写，并说明是哪一处。
 - 收录版没过实机的不放。
+- 说明里有几个词网站另有写法，同步时自动换，比如“照搬”写成“接续官方版”，见 `scripts/next-build.ts` 的 `WORDS`。
 - 新库第一次同步要有 `.local/next/official.json`：`npm run next -- history <官方仓库的本地副本>`。以后由网站自己更新。
 
 ## 写线上库
 
-旧表只读，只写新表。第一次先建账号、留备份：
+旧表只读，只写新表。账号只建一次，备份每次写之前都做：
 
 ```sh
 npm run next -- account <Supabase 项目编号> <地区>    # 生成一段 SQL，贴进 Supabase 的 SQL Editor 跑一次
-npm run next -- backup                                # 备份旧表，在本地空库里恢复一次，逐行比
+npm run next -- backup                                # 备份旧表和新表，在本地空库里恢复一次，逐行比
 npm run next -- sync <清单文件夹> --online            # 只列出会改什么
 npm run next -- sync <清单文件夹> --online --write    # 真写
 ```
 
 - 账号叫 `atelier_sync`，旧表只能读，新表能写，改不了表结构。密码是随机的，只存在 `.local/next/online.json`，不显示，也不在 SQL 里。密码露出去了，加 `--new` 再跑一次 `account`，把新的 SQL 贴一遍。
 - 备份在 `.local/backup/`，里面有真实用户编号，只留在自己电脑上。
+- 要回到写之前：`npm run next -- restore .local/backup/<那一份> --online`，加 `--write` 才真换。只换新表，旧表不动。
 - 不要这个账号了，在 SQL Editor 跑 `grant atelier_sync to current_user; drop owned by atelier_sync; drop role atelier_sync;`。网站不用它，不受影响。
 
 ## 撤下来

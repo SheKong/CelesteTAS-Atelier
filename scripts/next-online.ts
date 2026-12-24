@@ -1,10 +1,10 @@
 // The database the public site uses. Its password stays with the site: this computer gets an account of
-// its own, which can read the old tables and write only the new ones. Before the first write the old
-// tables are copied here and the copy is restored once, to know that it works.
+// its own, which can read the old tables and write only the new ones. Before a write both are copied
+// here and the copy is restored once, to know that it works.
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { gunzipSync } from 'node:zlib'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import pg from 'pg'
 import { DB, pool, tables, type Table } from '../server/store.js'
 import { backup, restore } from './bundle.js'
@@ -133,14 +133,76 @@ const lines = (dir: string) =>
       ]),
   )
 
-/** Copies the old tables to a new folder here, restores the copy into an empty database and compares. */
+/** The tables of the new site, each before the ones that point to it. */
+const NEW = {
+  state: '状态',
+  official: '官方历史',
+  chapters: '各章',
+  entries: '优化点',
+  files: '.tas 文件',
+  tracks: '路线',
+  track_rooms: '路线，按房间',
+  maps: '房间图',
+  syncs: '同步记录',
+}
+const NEW_TABLES = Object.keys(NEW) as (keyof typeof NEW)[]
+const fileOf = (dir: string, table: string) => join(dir, 'next', table + '.jsonl.gz')
+/** Every row of a new table, the way the database writes it as JSON. */
+async function rowsOf(sql: pg.PoolClient, table: string): Promise<string[]> {
+  await sql.query("set local timezone='UTC'")
+  const { rows } = await sql.query(`select row_to_json(t)::text as line from atelier_next.${table} t`)
+  return rows.map((r) => r.line).sort()
+}
+const saved = (dir: string, table: string) =>
+  gunzipSync(readFileSync(fileOf(dir, table)))
+    .toString()
+    .split('\n')
+    .filter(Boolean)
+
+/** Makes the new tables what they were in that backup. */
+export async function putBack(db: pg.Pool, dir: string) {
+  const all = NEW_TABLES.map((table) => ({ table, rows: saved(dir, table) }))
+  const sql = await db.connect()
+  try {
+    await sql.query('begin')
+    const { rev } = (await sql.query('select rev from atelier_next.state for update')).rows[0]
+    for (const { table } of [...all].reverse()) await sql.query(`delete from atelier_next.${table}`)
+    for (const { table, rows } of all)
+      for (let i = 0; i < rows.length; i += 500)
+        await sql.query(
+          `insert into atelier_next.${table} overriding system value
+           select * from json_populate_recordset(null::atelier_next.${table},$1::json)`,
+          [`[${rows.slice(i, i + 500).join(',')}]`],
+        )
+    // The number of a state is never used twice: pages are kept under it.
+    if (rev) await sql.query('update atelier_next.state set rev=greatest(rev,$1::int)+1', [rev])
+    await sql.query('commit')
+  } catch (e) {
+    await sql.query('rollback')
+    throw e
+  } finally {
+    sql.release()
+  }
+  return all.map(({ table, rows }) => `  ${NEW[table]}：${rows.length}`)
+}
+
+/** Copies the tables to a new folder here, restores the copy into an empty database and compares. */
 export async function keep(db: pg.Pool, folder: string, say: (s: string) => void, port = 55683) {
   mkdirSync(folder, { recursive: true })
   const dir = join(folder, new Date().toLocaleString('sv-SE').replace(/[-:]/g, '').replace(' ', '-'))
-  const there = await new DB(db).tx(false, async (d, sql) => {
+  const count = async (sql: pg.PoolClient, schema: string, names: string[]) => {
+    const each = names.map((t) => `select '${t}' as t,count(*)::int as n from ${schema}.${t}`)
+    return (await sql.query(each.join(' union all '))).rows
+  }
+  const [there, fresh] = await new DB(db).tx(false, async (d, sql) => {
     backup(d, dir)
-    const count = tables.map((t) => `select '${t}' as t,count(*)::int as n from atelier.${t}`)
-    return (await sql.query(count.join(' union all '))).rows as { t: Table; n: number }[]
+    mkdirSync(join(dir, 'next'))
+    for (const table of NEW_TABLES)
+      writeFileSync(fileOf(dir, table), gzipSync((await rowsOf(sql, table)).join('\n')), { mode: 0o600 })
+    return [
+      (await count(sql, 'atelier', [...tables])) as { t: Table; n: number }[],
+      (await count(sql, 'atelier_next', NEW_TABLES)) as { t: keyof typeof NEW; n: number }[],
+    ] as const
   })
   say(`备份好了：${dir}`)
   const again = dir + '-restored'
@@ -158,6 +220,16 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
       if (!same) wrong.push(t)
       say(`  ${same ? '✓' : '✗'} ${NAMES[t] ?? t}：线上 ${n}，备份 ${a.length}，恢复后 ${b.length}`)
     }
+    say('新表：')
+    await putBack(env.db.pool, dir)
+    await env.db.tx(false, async (_, sql) => {
+      for (const { t, n } of fresh) {
+        const [a, b] = [saved(dir, t), await rowsOf(sql, t)]
+        const same = a.length === n && a.join('\n') === b.join('\n')
+        if (!same) wrong.push(t)
+        say(`  ${same ? '✓' : '✗'} ${NEW[t]}：线上 ${n}，备份 ${a.length}，恢复后 ${b.length}`)
+      }
+    })
     if (wrong.length) throw new Refused(`恢复出来的和线上的对不上：${wrong.join('、')}`)
   } finally {
     await env.stop()

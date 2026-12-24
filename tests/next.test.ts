@@ -158,6 +158,8 @@ test('the new site: sync, pages and the official repository', async (t) => {
     writeFileSync(file, text)
     await refuse(/2b-r-03：没有说明/, { texts: { '5a-s-01': extra.texts['5a-s-01'] } })
     await refuse(/不认识的署名：乙/, { who: [['甲会话', 'A']] })
+    const [lead] = extra.leads
+    await refuse(/“照抄官方”要写成“接续官方版”/, { leads: [{ ...lead, tried: ['后面照抄官方的。'] }] })
     const list = readFileSync(join(dir, 'fastest.json'), 'utf8')
     writeFileSync(join(dir, 'fastest.json'), list.replace('"房间":"r-03"', '"房间":"r-02"'))
     await refuse(/r-03 里有一处不同，清单里没有认领它的改动/)
@@ -178,7 +180,7 @@ test('the new site: sync, pages and the official repository', async (t) => {
       { room: 'r-02 后一处', frames: 1, single: 'single/2B_r-02_1f.tas', text: change(two, [late], 1) },
     ]
     const other = mkdtempSync(join(tmpdir(), 'atelier-next-'))
-    const say = ['-2f 2B 0:01.000(1) -> 0:01.000(1)', '-1f [r-02，9 旗]: 先', '-1f [r-02]: 后']
+    const say = ['-2f 2B 0:01.000(1) -> 0:01.000(1)', '-1f [r-02，9 旗]: 先', '-1f [r-02]: 后，再往后照搬']
     await folder(other, repo, [{ chapter: '2B', text: change(two, [early, late], 2), changes: both }], say)
     // An older file with more in it stays where it was.
     const old = join(other, '旧_9处_各章优化说明汇总.txt')
@@ -190,7 +192,7 @@ test('the new site: sync, pages and the official repository', async (t) => {
       rows.entries.map((e) => [e.id, e.part, e.flag, e.how]),
       [
         ['2b-r-02-1', '前一处', '9 旗', '先'],
-        ['2b-r-02-2', '后一处', undefined, '后'],
+        ['2b-r-02-2', '后一处', undefined, '后，再往后接续官方版'],
       ],
     )
     eq(rows.notes, ['说明用的是 试验_3处_各章优化说明汇总.txt', '2B：收录版的路线还没导出，页面上先只比按键'])
