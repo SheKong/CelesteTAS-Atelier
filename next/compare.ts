@@ -24,6 +24,8 @@ export type Options = {
   room?: string
   /** When the official version was uploaded that a change was made on. */
   base?: string
+  /** The official version saves the frames there in its own way by now: that is what it is held against. */
+  today?: boolean
   a?: string
   b?: string
   /** The lines come from a file in this browser. */
@@ -879,6 +881,7 @@ export function mount(el: HTMLElement, compared: Compared[], o: Options) {
     $('na').textContent = one ? A.name : `甲，${A.short}`
     $('nb').textContent = `乙，${B.short}`
     $('two').classList.toggle('one', one)
+    $('ta').setAttribute('aria-label', one ? '按键' : '甲的按键')
     list($('ta'), a, b, m.a, A.numbers, one)
     list($('tb'), b, a, m.b, B.numbers, false)
     $('cps').textContent = ''
@@ -896,8 +899,8 @@ export function mount(el: HTMLElement, compared: Compared[], o: Options) {
     const has = (id?: string) => (id && find(id) ? id : null)
     if (quiet && !a && !find('new')) solo = true
     // The version it was made from, unless only today's can be drawn.
-    const base = find('new') && (find('base')?.route || !find('official')?.route) ? has('base') : null
-    picked = [has(a) || base || 'official', has(b) || has('new') || 'official']
+    const old = !o.today && find('new') && (find('base')?.route || !find('official')?.route)
+    picked = [has(a) || (old && has('base')) || 'official', has(b) || has('new') || 'official']
     const routed = place.versions.filter((v) => v.route)
     const plain = place.versions.filter((v) => !v.route)
     const group = (label: string, ways: Way[]) => {

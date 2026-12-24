@@ -216,6 +216,7 @@ ${own ? '' : `<p class="next"><a class="btn" href="#c-${e.chapter.toLowerCase()}
       compare(e.compare, {
         chapter: e.chapter,
         base: e.base.date,
+        today: e.official.state === 'already_has_it' && !e.official.same_inputs,
         room: e.compare.find((r) => slug(r.room) === view.at)?.room,
         a: view.a,
         b: view.b,

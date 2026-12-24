@@ -5,6 +5,7 @@ import {
   check,
   clock,
   flat,
+  inFile,
   readOf,
   rooms,
   split,
@@ -167,9 +168,7 @@ export async function fromFile(text: string, hint: string, known: Known): Promis
       download: {
         ...time,
         sha,
-        name:
-          `${chapter}_${s.rooms.map((r) => r.replace(/[^\w-]+/g, '')).join('_')}`.slice(0, 60) +
-          `_${frames}f.tas`,
+        name: `${chapter}_${s.rooms.map(inFile).join('_')}`.slice(0, 60) + `_${frames}f.tas`,
         needs: readNames(lines),
         replayed: null,
       },
