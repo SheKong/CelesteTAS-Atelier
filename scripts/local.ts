@@ -6,7 +6,8 @@ import { join, resolve } from 'node:path'
 import { DB, pool } from '../server/store.js'
 
 export async function migrate(db: DB) {
-  await db.pool.query(readFileSync(new URL('../migrations/001.sql', import.meta.url), 'utf8'))
+  for (const file of ['001.sql', '002-next.sql'])
+    await db.pool.query(readFileSync(new URL('../migrations/' + file, import.meta.url), 'utf8'))
 }
 
 // postgres.exe refuses to run with administrator rights, and CI runners and the built-in
