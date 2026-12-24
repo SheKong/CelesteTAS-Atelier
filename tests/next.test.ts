@@ -8,6 +8,7 @@ import { flat, frames, split } from '../next/core.js'
 import { fromText } from '../next/keys.js'
 import { unpack } from '../next/route.js'
 import { Refused, build, type Extra } from '../scripts/next-build.js'
+import { counter } from '../scripts/next-copy.js'
 import { fill, keep } from '../scripts/next-online.js'
 import { describe, load, plan, total, write } from '../scripts/next-sync.js'
 import { seed, users } from '../scripts/fixtures.js'
@@ -111,8 +112,10 @@ test('the new site: sync, pages and the official repository', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'atelier-next-'))
   await folder(dir, repo, mine, words, ['2B', '5A'])
   const seeds = await repo.record()
+  const seen = mkdtempSync(join(tmpdir(), 'atelier-seen-'))
   const sync = async (more: Partial<Extra> = {}, remove = false, to = db) => {
-    const have = await load(to)
+    const have = await load(to, seen)
+    eq(have, await load(to), 'the same with what was read before')
     const official = Object.fromEntries(
       CHAPTERS.map((id) => [id, have.official.get(id) ?? seeds.chapters[id]]),
     )
@@ -704,6 +707,28 @@ test('the new site: sync, pages and the official repository', async (t) => {
     assert.ok(official.state === 'already_has_it')
     eq([official.same_inputs, official.same_find, official.by], [false, true, 'Flo'])
     eq((await sync({ leads: [], kept }, true)).n, 0)
+  })
+  await t.test('a sync reads a long row once, and again only when it has changed', async () => {
+    const kept = mkdtempSync(join(tmpdir(), 'atelier-seen-'))
+    const read = async () => {
+      const own = pool(env.url)
+      const each: ReturnType<typeof counter>[] = []
+      own.on('connect', (sql) => void each.push(counter(sql)))
+      eq(await load(own, kept), await load(db))
+      await own.end()
+      return each.reduce((n, c) => n + c.bytes(), 0)
+    }
+    const [all, none] = [await read(), await read()]
+    assert(none < all / 3, `${all} bytes, then ${none}`)
+    await db.query(
+      'update atelier_next.official set history=history||\'{"x":[1.50,"\\u2028号"]}\' where chapter=\'2B\'',
+    )
+    const one = await read()
+    assert(one > none && one < all / 2, `${one} bytes for one row`)
+    await db.query("update atelier_next.official set history=history-'x' where chapter='2B'")
+    writeFileSync(join(kept, 'atelier_next.official.jsonl.gz'), 'cut off')
+    assert((await read()) > one)
+    eq(await read(), none)
   })
   await t.test('a new database made out of a backup takes the next sync', async () => {
     const dir = await keep(db, mkdtempSync(join(tmpdir(), 'atelier-')), () => {}, 55694)

@@ -17,6 +17,7 @@
 | `server/next-check.ts`、`server/next-diff.ts`       | 交来的文件在服务端从头查一遍；一份文件改了哪几行                                                                                      |
 | `scripts/next.ts`                                   | 同步命令。`next-build.ts` 算出每一行，`next-sync.ts` 和库里比、写进去                                                                 |
 | `scripts/next-online.ts`                            | 线上库的账号和备份                                                                                                                    |
+| `scripts/next-copy.ts`                              | 从线上库只取这里没有的行，备份和同步都用它                                                                                            |
 | `scripts/next-desk.ts`                              | 别人交来的东西：总开关、给实机测试的文件、过没过                                                                                      |
 | `migrations/002-next.sql`                           | 新表，在 `atelier_next` 里，可以重复执行                                                                                              |
 | `migrations/003-desk.sql`                           | 别人交来的东西和总开关，在 `atelier_desk` 里，可以重复执行                                                                            |
@@ -56,13 +57,14 @@ npm run next -- sync <清单文件夹> --write    # 看过没问题，真写
 
 ```sh
 npm run next -- account <Supabase 项目编号> <地区>    # 生成一段 SQL，贴进 Supabase 的 SQL Editor 跑一次
-npm run next -- backup                                # 备份旧表和新表，在本地空库里恢复一次，逐行比
+npm run next -- backup                                # 备份旧表和新表，在本地空库里恢复一次，和线上比每一行的指纹
 npm run next -- sync <清单文件夹> --online            # 只列出会改什么
 npm run next -- sync <清单文件夹> --online --write    # 真写
 ```
 
 - 账号叫 `atelier_sync`，旧表只能读，新表能写，改不了表结构。别人交来的东西它能读、能拨总开关、能挪状态，加不了，删不了，也改不了别人写的字。密码是随机的，只存在 `.local/next/online.json`，不显示，也不在 SQL 里。密码露出去了，加 `--new` 再跑一次 `account`，把新的 SQL 贴一遍。以前生成的那段别再贴，里面没有 `atelier_desk` 的权限。
 - 备份在 `.local/backup/`，里面有真实用户编号和没公开的稿件，后来撤回的也还在，只留在自己电脑上。
+- 从线上库读出来的，Supabase 免费档一个月只给 5 GB，所以读过的不再读。`backup` 先把 `.local/backup/` 里最新的一份放进本地空库，两边各算每一行的指纹，只取这里没有的行；什么都没变只取几 KB。每一份照样是全的，单独就能恢复。最新那份坏了就用再前一份，一份都没有才整个取。`sync --online` 把长的几张表记在 `.local/next/seen/`，只取变了的行，最后一行说一共取了多少。
 - 要回到写之前：`npm run next -- restore .local/backup/<那一份> --online`，加 `--write` 才真换。只换新表，旧表和别人交来的东西不动。
 - 不要这个账号了，在 SQL Editor 跑 `grant atelier_sync to current_user; drop owned by atelier_sync; drop role atelier_sync;`。网站不用它，不受影响。
 

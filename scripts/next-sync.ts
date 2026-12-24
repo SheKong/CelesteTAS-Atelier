@@ -4,6 +4,7 @@ import type { Spot } from '../next/api.js'
 import { visitor, type Brief, type Chapter, type Detail, type Entry, type Log } from '../server/next-data.js'
 import { CHAPTERS, saveOfficial, type Official } from '../server/next-official.js'
 import { Refused, type Rows } from './next-build.js'
+import { known } from './next-copy.js'
 import { hasDesk } from './next-desk.js'
 
 /** The history of the official repository a new database starts with. */
@@ -63,30 +64,37 @@ const differ = (a: object, b: object) => {
   return [...new Set(keys.filter((k) => at(a, k) !== at(b, k)).map((k) => NAMES[k] ?? k))].join('、')
 }
 
-export async function load(db: Pool) {
+/** What the database has. `folder`: where the long rows are kept for the next time. */
+export async function load(db: Pool, folder?: string) {
   const ready = (await db.query("select to_regclass('atelier_next.state') is not null as ok")).rows[0].ok
   if (!ready) throw new Refused('库里还没有新表。先跑 migrations/002-next.sql')
-  const rows = async (sql: string) => (await db.query(sql)).rows
-  const [entries, chapters, official, files, tracks, maps] = [
-    await rows('select brief,d from atelier_next.entries'),
-    await rows('select id,d from atelier_next.chapters'),
-    await rows('select chapter,now,steps,history from atelier_next.official'),
-    await rows('select sha,name from atelier_next.files'),
-    await rows("select sha,chapter,d->>'made' as made from atelier_next.tracks"),
-    await rows('select chapter,room,sha from atelier_next.maps'),
-  ]
-  const sent = (await hasDesk(db))
-    ? await rows("select id,entry,sender,played from atelier_desk.listed where kind='tas'")
-    : []
-  return {
-    entries: new Map<string, Entry>(entries.map((r) => [r.brief.id, { ...r.brief, ...r.d }])),
-    chapters: new Map<string, Chapter>(chapters.map((r) => [r.id, r.d])),
-    official: new Map<string, Official>(official.map(({ chapter, ...o }) => [chapter, o as Official])),
-    files: new Map<string, string>(files.map((r) => [r.sha, r.name])),
-    tracks: new Map<string, string>(tracks.map((r) => [r.sha, r.made])),
-    maps: new Map<string, string>(maps.map((r) => [`${r.chapter} ${r.room}`, r.sha])),
-    /** Only read here: what visitors sent in and is on the site. */
-    sent: new Map<string, Entry>(sent.map((r) => [r.id, visitor<Entry>(r)])),
+  const sql = await db.connect()
+  try {
+    await sql.query('begin isolation level repeatable read read only')
+    const rows = async (q: string) => (await sql.query(q)).rows
+    const long = <T>(table: string) => known<T>(sql, 'atelier_next.' + table, folder)
+    const entries = await long<{ brief: Brief; d: Detail }>('entries')
+    const chapters = await long<{ id: string; d: Chapter }>('chapters')
+    const official = await long<Official & { chapter: string }>('official')
+    const files = await rows('select sha,name from atelier_next.files')
+    const tracks = await rows("select sha,d->>'made' as made from atelier_next.tracks")
+    const maps = await rows('select chapter,room,sha from atelier_next.maps')
+    const sent = (await hasDesk(sql))
+      ? await rows("select id,entry,sender,played from atelier_desk.listed where kind='tas'")
+      : []
+    return {
+      entries: new Map<string, Entry>(entries.map((r) => [r.brief.id, { ...r.brief, ...r.d }])),
+      chapters: new Map<string, Chapter>(chapters.map((r) => [r.id, r.d])),
+      official: new Map<string, Official>(official.map(({ chapter, ...o }) => [chapter, o])),
+      files: new Map<string, string>(files.map((r) => [r.sha, r.name])),
+      tracks: new Map<string, string>(tracks.map((r) => [r.sha, r.made])),
+      maps: new Map<string, string>(maps.map((r) => [`${r.chapter} ${r.room}`, r.sha])),
+      /** Only read here: what visitors sent in and is on the site. */
+      sent: new Map<string, Entry>(sent.map((r) => [r.id, visitor<Entry>(r)])),
+    }
+  } finally {
+    await sql.query('rollback').catch(() => {})
+    sql.release()
   }
 }
 export type Stored = Awaited<ReturnType<typeof load>>

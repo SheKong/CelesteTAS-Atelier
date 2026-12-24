@@ -1,12 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { seed } from '../scripts/fixtures.js'
 import { local } from '../scripts/local.js'
 import { account, accountSql, fill, keep, putBack, verifier } from '../scripts/next-online.js'
 import { Refused } from '../scripts/next-build.js'
+import { hash } from '../server/core.js'
 import { DB, pool, tables } from '../server/store.js'
 
 const eq: (a: unknown, b: unknown, why?: string) => void = assert.deepEqual
@@ -96,7 +99,64 @@ test('the account reads the old tables, writes only the new ones, and a backup c
   assert(!said.some((s) => s.includes('✗')), said.join('\n'))
   assert(said.includes('  ✓ 路线，按房间：线上 1201，备份 1201，恢复后 1201'))
   assert(existsSync(join(dir, 'manifest.json')))
-  eq(readdirSync(folder).length, 1, 'the second copy is gone')
+  assert(said.some((s) => /^从线上取了 .*，这里还没有能用的备份，整个取的$/.test(s)))
+
+  await t.test(
+    'the next one takes only what is new, and is as whole as one that takes everything',
+    async () => {
+      /** Every row in it, and the files of the old site. */
+      const rows = (dir: string) => {
+        const files = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => /\.(gz|tas)$/.test(f))
+        return Object.fromEntries(
+          files.map((f) => {
+            const bytes = readFileSync(join(dir, f))
+            return [f, f.endsWith('.gz') ? gunzipSync(bytes).toString().split('\n').sort() : bytes.toString()]
+          }),
+        )
+      }
+      const next = async (to = folder) => {
+        await new Promise((done) => setTimeout(done, 1000)) // a folder is called after its second
+        const said: string[] = []
+        const dir = await keep(mine, to, (s) => said.push(s), 55693)
+        eq(said.filter((s) => s.includes('✗')), []) // prettier-ignore
+        const [, size, unit, from] =
+          /^从线上取了 ([\d.]+) (KB|MB)，别的和 (\S+) 一样$/m.exec(said.join('\n')) ?? []
+        return { dir, from, kb: Number(size) * (unit === 'MB' ? 1000 : 1) }
+      }
+      const nothing = await next()
+      eq([rows(nothing.dir), nothing.from], [rows(dir), basename(dir)])
+      assert(nothing.kb < 10, `${nothing.kb} KB for nothing`)
+
+      // Something of every kind: a new file, a route that changed, one that is gone, words, and an old account.
+      const body = randomBytes(150_000)
+      await mine.query('insert into atelier_next.files values ($1,$2,$3,$4)', [
+        hash(body),
+        '2B',
+        '2B.tas',
+        body,
+      ])
+      await mine.query(`update atelier_next.track_rooms set body='\\x1f8c' where n in (7,1200);
+      delete from atelier_next.track_rooms where n=8;
+      update atelier_next.entries set d='{"b":[1.50,"\\u2028 \\"x\\""]}'; update atelier_next.state set checked=now()`)
+      await host.query(`update atelier.accounts set d=d||'{"about":"新写的"}'`)
+      const some = await next()
+      eq([some.from, rows(some.dir)], [basename(nothing.dir), rows((await full(mine)).dir)])
+      assert(some.kb > 200 && some.kb < 260, `${some.kb} KB for one file of 150 KB and a few rows`)
+
+      // The newest one was cut off, and in the one before somebody changed a file.
+      rmSync(join(some.dir, 'next', 'state.jsonl.gz'))
+      writeFileSync(join(nothing.dir, 'candidates.jsonl.gz'), gzipSync('{}'))
+      const after = await next()
+      eq([after.from, rows(after.dir)], [basename(dir), rows((await full(mine)).dir)])
+      await mine.query("delete from atelier_next.files where chapter='2B'")
+    },
+  )
+  async function full(db: typeof mine) {
+    const dir = await keep(db, mkdtempSync(join(tmpdir(), 'atelier-')), () => {}, 55693)
+    return { dir }
+  }
+  await putBack(mine, dir)
+  await mine.query('update atelier_next.state set rev=1')
 
   // The new tables go back to that day, and what is written afterwards gets a number of its own.
   await mine.query(`update atelier_next.entries set status='verified'; delete from atelier_next.tracks;

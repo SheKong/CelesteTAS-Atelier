@@ -3,13 +3,14 @@
 // and move along, no more. Before a write all of it is copied here and the copy is restored once, to know
 // that it works.
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import pg from 'pg'
 import { DB, pool, tables, type Table } from '../server/store.js'
 import { backup, restore } from './bundle.js'
 import { Refused } from './next-build.js'
+import { counter, follow, inWords, plainly, sums, type Of, type Sum } from './next-copy.js'
 import { hasDesk } from './next-desk.js'
 import { local, migrate } from './local.js'
 
@@ -74,11 +75,17 @@ export function account(folder: string, ref: string, region: string, renew = fal
   return { sql, file, secret }
 }
 
+/** How much has come in over all connections of a pool. */
+function counted(db: pg.Pool) {
+  const each: ReturnType<typeof counter>[] = []
+  db.on('connect', (sql) => void each.push(counter(sql)))
+  return () => each.reduce((n, c) => n + c.bytes(), 0)
+}
 /** Connects as that account. The project's own host has no IPv4 address, its poolers do. */
 export async function online(folder: string) {
   if (process.env.DATABASE_URL) {
     const db = pool(process.env.DATABASE_URL)
-    return { db, where: `线上库（${new URL(process.env.DATABASE_URL).hostname}）` }
+    return { db, where: `线上库（${new URL(process.env.DATABASE_URL).hostname}）`, took: counted(db) }
   }
   const at = join(folder, 'online.json')
   if (!existsSync(at)) throw new Refused('这台电脑还没有线上库的账号。先跑 npm run next -- account')
@@ -100,10 +107,11 @@ export async function online(folder: string) {
       allowExitOnIdle: true,
     })
     db.on('error', () => {})
+    const took = counted(db)
     try {
       await db.query('select 1')
       if (!to.host) writeFileSync(at, JSON.stringify({ ...to, host }), { mode: 0o600 })
-      return { db, where: `线上库（${host}）` }
+      return { db, where: `线上库（${host}）`, took }
     } catch (e) {
       await db.end()
       last = e instanceof Error ? e.message : String(e)
@@ -142,21 +150,6 @@ const NAMES: Partial<Record<Table, string>> = {
   agents: '代理',
   blobs: '底稿原文',
 }
-/** Every row of a backup, in an order of its own. */
-const lines = (dir: string) =>
-  Object.fromEntries(
-    readdirSync(dir)
-      .filter((f) => f.endsWith('.jsonl.gz'))
-      .map((f) => [
-        f,
-        gunzipSync(readFileSync(join(dir, f)))
-          .toString()
-          .split('\n')
-          .filter(Boolean)
-          .sort(),
-      ]),
-  )
-
 /** The tables of the new site, each before the ones that point to it, and those with what visitors sent in.
  *  Each part has a folder in the backup, and its schema is called after it. */
 const NEW = {
@@ -239,60 +232,107 @@ export async function fill(db: pg.Pool, dir: string) {
   return said
 }
 
-/** Copies the tables to a new folder here, restores the copy into an empty database and compares. */
+/** The rows a backup has. Those who are signed in are left out. */
+const kept = (parts: Part[]): Of[] => [
+  // A file is packed again when it is put back. Its number is the hash of what is in it.
+  ...tables
+    .filter((t) => t !== 'tokens')
+    .map((t) => ({ table: 'atelier.' + t, ...(t === 'blobs' && { by: 't.d::text' }) })),
+  ...parts.flatMap((part) => Object.keys(NEW[part]).map((t) => ({ table: `atelier_${part}.${t}` }))),
+]
+/** Fills the first of these databases that will take it with the newest backup that is whole. */
+async function newest(folder: string, empty: () => Promise<pg.Pool>) {
+  const all = readdirSync(folder).filter((f) => /^\d{8}-\d{6}$/.test(f))
+  for (const name of all.sort().reverse().slice(0, 5)) {
+    const db = await empty()
+    try {
+      await fill(db, join(folder, name))
+      return { db, name }
+    } catch {
+      // One that was cut off, or that somebody changed. The one before it does as well.
+    }
+  }
+  const db = await empty()
+  await migrate(new DB(db))
+  return { db, name: '' }
+}
+
+/** Copies the tables to a new folder here, restores the copy into an empty database and compares. The copy is
+ *  whole, but only what the newest one here does not have comes from there. */
 export async function keep(db: pg.Pool, folder: string, say: (s: string) => void, port = 55683) {
   mkdirSync(folder, { recursive: true })
   const dir = join(folder, new Date().toLocaleString('sv-SE').replace(/[-:]/g, '').replace(' ', '-'))
-  const count = async (sql: pg.PoolClient, schema: string, names: string[]) => {
-    const each = names.map((t) => `select '${t}' as t,count(*)::int as n from ${schema}.${t}`)
-    return (await sql.query(each.join(' union all '))).rows
-  }
-  const [there, fresh] = await new DB(db).tx(false, async (d, sql) => {
-    backup(d, dir)
-    const fresh: [part: Part, tables: { t: string; n: number }[]][] = []
-    for (const part of ['next', ...((await hasDesk(sql)) ? ['desk'] : [])] as Part[]) {
-      const names = Object.keys(NEW[part])
-      mkdirSync(join(dir, part))
-      for (const table of names) {
-        const rows = await rowsOf(sql, part, table)
-        writeFileSync(fileOf(dir, part, table), gzipSync(rows.join('\n')), { mode: 0o600 })
-      }
-      fresh.push([part, await count(sql, 'atelier_' + part, names)])
-    }
-    return [(await count(sql, 'atelier', [...tables])) as { t: Table; n: number }[], fresh] as const
-  })
-  say(`备份好了：${dir}`)
-  const again = dir + '-restored'
   const env = await local(port)
+  const others: pg.Pool[] = []
   try {
+    const was = await newest(folder, async () => {
+      const name = 'copy' + others.length
+      await env.pg.createDatabase(name)
+      others.push(pool(env.url.replace(/[^/]*$/, name)))
+      return others.at(-1)!
+    })
+    const [there, here] = [await db.connect(), await was.db.connect()]
+    const took = counter(there)
+    let parts: Part[] = []
+    let online: Map<string, Sum>
+    try {
+      await there.query('begin isolation level repeatable read read only')
+      await here.query('begin')
+      parts = ['next', ...((await hasDesk(there)) ? (['desk'] as const) : [])]
+      online = await follow(there, here, kept(parts))
+      await here.query('commit')
+    } finally {
+      took.stop()
+      await there.query('rollback').catch(() => {})
+      there.release()
+      here.release()
+    }
+    await new DB(was.db).tx(false, async (d, sql) => {
+      backup(d, dir)
+      for (const part of parts) {
+        mkdirSync(join(dir, part))
+        for (const table of Object.keys(NEW[part]))
+          writeFileSync(fileOf(dir, part, table), gzipSync((await rowsOf(sql, part, table)).join('\n')), {
+            mode: 0o600,
+          })
+      }
+    })
+    say(`备份好了：${dir}`)
+    say(
+      `从线上取了 ${inWords(took.bytes())}${was.name ? `，别的和 ${was.name} 一样` : '，这里还没有能用的备份，整个取的'}`,
+    )
+
+    // Read it back from a database it was restored to, not from what restore had in memory.
     await fill(env.db.pool, dir)
-    // Read it back from the database, not from what restore had in memory.
-    await new DB(env.db.pool).tx(false, (d) => backup(d, again))
-    const [kept, back] = [lines(dir), lines(again)]
+    const sql = await env.db.pool.connect()
+    let back: Map<string, Sum>
+    try {
+      await sql.query('begin read only')
+      await plainly(sql)
+      back = await sums(sql, kept(parts))
+      await sql.query('rollback')
+    } finally {
+      sql.release()
+    }
     const wrong: string[] = []
-    for (const { t, n } of there) {
-      if (t === 'tokens') continue
-      const [a, b] = [kept[t + '.jsonl.gz'], back[t + '.jsonl.gz']]
-      const same = a.length === n && a.join('\n') === b.join('\n')
-      if (!same) wrong.push(t)
-      say(`  ${same ? '✓' : '✗'} ${NAMES[t] ?? t}：线上 ${n}，备份 ${a.length}，恢复后 ${b.length}`)
+    const compare = (table: string, file: string, name: string) => {
+      const [a, b] = [online.get(table)!, back.get(table)!]
+      const n = gunzipSync(readFileSync(file)).toString().split('\n').filter(Boolean).length
+      const same = a.sum === b.sum && a.rows === n && a.rows === b.rows
+      if (!same) wrong.push(table)
+      say(`  ${same ? '✓' : '✗'} ${name}：线上 ${a.rows}，备份 ${n}，恢复后 ${b.rows}`)
     }
+    for (const t of tables)
+      if (t !== 'tokens') compare('atelier.' + t, join(dir, t + '.jsonl.gz'), NAMES[t] ?? t)
     say('新表：')
-    for (const [part, names] of fresh) {
-      await env.db.tx(false, async (_, sql) => {
-        for (const { t, n } of names) {
-          const [a, b] = [saved(dir, part, t), await rowsOf(sql, part, t)]
-          const same = a.length === n && a.join('\n') === b.join('\n')
-          if (!same) wrong.push(`atelier_${part}.${t}`)
-          say(`  ${same ? '✓' : '✗'} ${NEW[part][t]}：线上 ${n}，备份 ${a.length}，恢复后 ${b.length}`)
-        }
-      })
-    }
-    if (fresh.length < 2) say('  线上还没有交稿的表，跳过。')
+    for (const part of parts)
+      for (const [t, name] of Object.entries(NEW[part]))
+        compare(`atelier_${part}.${t}`, fileOf(dir, part, t), name)
+    if (parts.length < 2) say('  线上还没有交稿的表，跳过。')
     if (wrong.length) throw new Refused(`恢复出来的和线上的对不上：${wrong.join('、')}`)
   } finally {
+    for (const other of others) await other.end()
     await env.stop()
-    rmSync(again, { recursive: true, force: true })
   }
   say('在这台电脑的空库里恢复过一次，逐行都一样。')
   say('登录凭证、限流计数、请求和报错记录不在里面，它们会自己过期。')

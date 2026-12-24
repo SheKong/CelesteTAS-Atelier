@@ -34,6 +34,7 @@ import type { Mode } from '../next/desk.js'
 import { pool } from '../server/store.js'
 import { CHAPTERS, checkOfficial, gather, officialFile, type Text } from '../server/next-official.js'
 import { Refused, build, type Extra } from './next-build.js'
+import { inWords } from './next-copy.js'
 import { MODES, NOT_YET, desk, failed, played, turn, waiting } from './next-desk.js'
 import { history } from './next-history.js'
 import { account, byUrl, fill, keep, online, putBack } from './next-online.js'
@@ -73,8 +74,8 @@ function copied(text: string) {
 }
 async function database() {
   if (flag('online')) {
-    const { db, where } = await online(extraAt)
-    return { db, where, close: () => db.end() }
+    const { db, where, took } = await online(extraAt)
+    return { db, where, took, close: () => db.end() }
   }
   // Use the database `npm run dev` is running, or start it when the site is not running.
   const secret = '.local/postgres.local'
@@ -130,10 +131,10 @@ async function sync() {
   const extra = JSON.parse(readFileSync(join(extraAt, 'extra.json'), 'utf8')) as Extra
   extra.kept = extra.kept.map((k) => ({ ...k, file: join(extraAt, k.file) }))
   const seeds = JSON.parse(readFileSync(join(extraAt, 'official.json'), 'utf8')) as Seeds
-  const { db, where, close } = await database()
+  const { db, where, took, close } = await database()
   try {
     say(`库：${where}`)
-    const have = await load(db)
+    const have = await load(db, flag('online') ? join(extraAt, 'seen') : undefined)
     const official = Object.fromEntries(
       CHAPTERS.map((id) => [id, have.official.get(id) ?? seeds.chapters[id]]),
     )
@@ -171,6 +172,7 @@ async function sync() {
     }
   } finally {
     await close()
+    if (took) say(`库：一共取了 ${inWords(took())}`)
   }
 }
 
