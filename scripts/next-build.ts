@@ -108,8 +108,8 @@ const gzip = (o: unknown) => gzipSync(JSON.stringify(o), { level: 9 })
 
 type Spot = Pick<Entry, 'rooms' | 'part' | 'frames' | 'after'>
 /** Which stored change each of these is. It keeps its address, and what was noted down about it, for as
- *  long as it is the same place, also when its keys were tidied up or replaced by better ones. What could
- *  be two things is taken for neither. */
+ *  long as it is the same place, also when its keys were tidied up or replaced by better ones, or it took in
+ *  more rooms and saves more now. What could be two things is taken for neither. */
 export function sameAs(now: Spot[], before: (Spot & { id: string })[]) {
   const together = (a: Spot, b: Spot) => a.rooms.join() === b.rooms.join()
   const rules: ((a: Spot, b: Spot) => boolean)[] = [
@@ -117,6 +117,7 @@ export function sameAs(now: Spot[], before: (Spot & { id: string })[]) {
     (a, b) => together(a, b) && a.part === b.part,
     (a, b) => together(a, b) && a.frames === b.frames,
     (a, b) => a.part === b.part && a.frames === b.frames && a.rooms.some((r) => b.rooms.includes(r)),
+    (a, b) => a.part === b.part && a.frames > b.frames && b.rooms.every((r) => a.rooms.includes(r)),
   ]
   const ids: (string | undefined)[] = now.map(() => undefined)
   for (const same of rules) {
