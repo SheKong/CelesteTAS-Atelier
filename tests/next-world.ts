@@ -1,0 +1,278 @@
+// A made-up official repository and a made-up folder of verified files, for the tests of /next.
+// Rooms, keys and names are invented. Real changes are never used here: this repository is public.
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { clock, flat, frames, rooms, split, type Reads } from '../next/core.js'
+import { pad } from '../next/keys.js'
+import { hash } from '../server/core.js'
+import {
+  CHAPTERS,
+  advance,
+  credit,
+  gather,
+  type Commit,
+  type Fetch,
+  type Official,
+} from '../server/next-official.js'
+import type { Extra } from '../scripts/next-build.js'
+
+/** A room label and the lines under it. The last line of a file is its timing. */
+export const tas = (parts: [room: string, lines: string[]][], time: number, kind = 'ChapterTime') =>
+  parts.flatMap(([room, lines]) => [`#lvl_${room}`, ...lines.map(pad), '']).join('\n') +
+  `\n${kind}: ${clock(time)}(${time})\n`
+
+type Change = { title: string; author: string; date: string; files: Record<string, string> }
+export class Repo {
+  commits: (Change & { sha: string; all: Record<string, string> })[] = []
+  /** Every address asked for, newest last. */
+  asked: string[] = []
+  down = false
+  /** The API allows 60 questions an hour. After that only the page feed answers. */
+  limited = false
+  /** Commits neither the API nor the page feed mentions, and a file that cannot be read. */
+  hidden: string[] = []
+  broken = ''
+  commit(title: string, files: Record<string, string>, date: string, author = 'Someone') {
+    const all = { ...this.commits.at(-1)?.all, ...files }
+    const sha = hash(`${this.commits.length} ${title}`).slice(0, 40)
+    this.commits.push({ sha, title, author, date, files, all })
+    return sha
+  }
+  get head() {
+    return this.commits.at(-1)!.sha
+  }
+  at = (sha: string, path: string) => this.commits.find((c) => c.sha === sha)?.all[path] ?? null
+  textAt = async (sha: string, path: string) => (await gather(path, async (p) => this.at(sha, p)))!
+  /** The commits that touched a file, newest first. */
+  log = (path: string, until = this.head) => {
+    const end = this.commits.findIndex((c) => c.sha === until)
+    return this.commits
+      .filter((c, i) => i <= end && path in c.files && !this.hidden.includes(c.sha))
+      .reverse()
+  }
+  fetch: Fetch = async (url) => {
+    this.asked.push(url)
+    if (this.down) throw Error('fetch failed')
+    const answer = (body: string | null) => new Response(body ?? '', { status: body === null ? 404 : 200 })
+    const u = new URL(url)
+    if (u.pathname.endsWith('/info/refs')) return answer(`001e# service\n0000014f${this.head} HEAD\0caps\n`)
+    if (u.hostname === 'raw.githubusercontent.com') {
+      const [, , , sha, ...path] = u.pathname.split('/')
+      if (this.broken && path.includes(this.broken)) return new Response('', { status: 500 })
+      return answer(this.at(sha, path.map(decodeURIComponent).join('/')))
+    }
+    if (u.hostname === 'api.github.com') {
+      if (this.limited) return new Response('{}', { status: 403 })
+      const list = this.log(u.searchParams.get('path')!, u.searchParams.get('sha')!)
+      return Response.json(
+        list.map((c) => ({
+          sha: c.sha,
+          commit: { message: c.title, author: { name: c.author }, committer: { date: c.date } },
+        })),
+      )
+    }
+    const [, sha, path] = /\/commits\/(\w+)\/(.+)\.atom$/.exec(u.pathname)!
+    const entry = (c: Repo['commits'][number]) =>
+      `<entry><id>tag:github.com,2008:Grit::Commit/${c.sha}</id><title>\n  ${c.title.replace('&', '&amp;')}\n</title><updated>${c.date}</updated><author><name>${c.author}</name></author></entry>`
+    return answer(this.log(decodeURIComponent(path), sha).map(entry).join(''))
+  }
+  /** The same record the site would have built by following this repository from the start. */
+  async record() {
+    const chapters: Record<string, Official> = {}
+    for (const id of CHAPTERS) {
+      const path = id + '.tas'
+      let o: Official | null = null
+      for (const c of this.commits) {
+        const reads: string[] = o?.now.reads ?? []
+        if (!(path in c.files) && !reads.some((r) => r in c.files)) continue
+        const version: Commit = { commit: c.sha, path, date: c.date, who: credit(c.title, c.author) }
+        o = advance(o, version, await this.textAt(c.sha, path))
+      }
+      chapters[id] = o!
+    }
+    return { at: '2030-01-05T00:00:00Z', head: this.head, chapters }
+  }
+}
+
+/** Six lines of keys. No line comes twice in a chapter: `start` is different for each of its rooms. */
+const filler = (seed: string, start: number) =>
+  Array.from({ length: 6 }, (_, i) => {
+    const n = parseInt(hash(seed + i).slice(0, 6), 16)
+    return `${start + i},${['R', 'L', 'R,U', 'R,J', 'L,X', 'R,K,G'][n % 6]}`
+  })
+const total = (text: string) => frames(split(text).map((l, i) => [l, '', i + 1])).length
+const timed = (parts: [string, string[]][], kind?: string) => tas(parts, total(tas(parts, 0)), kind)
+export const at = (day: number) => `2030-01-0${day}T12:00:00Z`
+
+export const ROOMS: Record<string, [string, string[]][]> = Object.fromEntries(
+  CHAPTERS.map((id) => [id, ['r-01', 'r-02', 'r-03'].map((r, i) => [r, filler(id + r, 10 + i * 10)])]),
+)
+/** 2B has three changes, 5A one inside a file it reads, and 6A one that the official version made too. */
+export function world() {
+  const repo = new Repo()
+  const part: [string, string[]][] = [
+    ['s-01', filler('s-01', 10)],
+    ['s-02', filler('s-02', 20)],
+  ]
+  const shared = '#Start\n' + timed(part).replace(/\nChapterTime.*/, '') + '\n#End\n'
+  const files = Object.fromEntries(CHAPTERS.map((id) => [id + '.tas', timed(ROOMS[id])]))
+  const five = tas([['a-01', filler('5a', 30)]], 0).replace(/ChapterTime.*\n/, '')
+  const all =
+    five + 'Read,5S,Start,End\n' + tas([['z-01', filler('5z', 40)]], 0).replace(/ChapterTime.*\n/, '')
+  const long = frames(flat(split(all), { '5S.tas': split(shared) })).length
+  files['5S.tas'] = shared
+  files['5A.tas'] = `${all}FileTime: ${clock(long)}(${long})\n`
+  repo.commit('First version', files, at(1), 'Founder')
+  const shorter = ROOMS['1A'].map(([r, l]): [string, string[]] => [
+    r,
+    r === 'r-02' ? ['9,R', ...l.slice(1)] : l,
+  ])
+  repo.commit(`-1f 1A.tas from Ada & Bo`, { '1A.tas': timed(shorter) }, at(2), 'Bot')
+  return repo
+}
+
+const swap = (text: string, from: string, to: string[]) => {
+  const lines = split(text)
+  const i = lines.findIndex((l) => l.trim() === from)
+  lines.splice(i, 1, ...to.map(pad))
+  return lines.join('\n')
+}
+/** Puts new lines in and corrects the timing. */
+export function change(text: string, edits: [from: string, to: string[]][], saved: number) {
+  const out = edits.reduce((t, [from, to]) => swap(t, from, to), text)
+  return out.replace(/(\w+Time): .*\((\d+)\)/, (_, kind, n) => `${kind}: ${clock(+n - saved)}(${+n - saved})`)
+}
+
+/** One frame of input is one row, the player walks right a pixel a frame, and rooms are 30 wide. */
+function route(chapter: string, text: string, reads: Reads, kind: string) {
+  const lines = flat(split(text), reads, chapter + '.tas')
+  const input = frames(lines)
+  const n = input.length
+  const home = new Map(rooms(lines).flatMap((r) => r.at.map((i) => [i, r.id] as const)))
+  const visits: [string, number, number][] = []
+  input.forEach((line, row) => {
+    const id = home.get(line)!
+    if (visits.at(-1)?.[0] === id) visits.at(-1)![2] = row
+    else visits.push([id, row, row])
+  })
+  const row = (c: string) => c.repeat(n)
+  const zero = Array(n).fill(0)
+  return {
+    章: chapter,
+    sha256: hash(text),
+    n,
+    总计时: n,
+    计时种类: kind,
+    没放的: 0,
+    tas展开后行数: n,
+    段: [{ 行: [0, n - 1] }],
+    房间: visits,
+    行号: [[0, 0]],
+    插入: [],
+    事件: visits.slice(1).map(([id, from]) => [from - 3, 'room', id]),
+    t: row('1'),
+    px: zero.map((_, i) => (i ? 1 : 100)),
+    py: zero.map((_, i) => (i ? 0 : 50)),
+    sx: zero,
+    sy: zero,
+    vx: zero.map(() => 60),
+    vy: zero,
+    st: [[0, 'Normal']],
+    d: row('1'),
+    g: row('1'),
+    f: row('1'),
+    boxes: [[8, 11, -4, -11, 8, 9, -4, -11]],
+    bx: [[0, 0]],
+    pn: {
+      ...Object.fromEntries([...'jcdmrlzaw'].map((k) => [k, row('0')])),
+      ...Object.fromEntries(['wl', 'wr', 'cd', 'aj', 'nc'].map((k) => [k, row('0')])),
+      ...Object.fromEntries(['mv', 'rv', 'lb', 'wd', 's', 'mf'].map((k) => [k, [[0, 0]]])),
+      jk: [[5, '地面跳']],
+    },
+    mv: {},
+  }
+}
+const map = (name: string) => ({
+  name,
+  x: 96,
+  y: 0,
+  w: 160,
+  h: 64,
+  solids: Array(8).fill('#..................#'),
+  ents: [
+    { t: 'Spikes', id: 1, x: 120, y: 56, k: '伤害', d: 'Up', b: [['方', 8, 3, 0, -3]] },
+    { t: 'EventTrigger', id: 2, x: 0, y: 0, k: '触发', b: [['方', 8, 8, 0, 0]] },
+  ],
+})
+
+/** What the folder says about one chapter of ours. */
+export type Mine = {
+  chapter: string
+  text: string
+  changes: { room: string; frames: number; single?: string; text?: string; state?: string; by?: string }[]
+}
+/** Writes the folder the way the maintainers of the list do. */
+export async function folder(dir: string, repo: Repo, mine: Mine[], words: string[], tracks: string[] = []) {
+  mkdirSync(join(dir, 'single'), { recursive: true })
+  for (const d of ['rooms', 'tracks']) mkdirSync(join(dir, 'routes', d), { recursive: true })
+  const put = (name: string, text: string) => writeFileSync(join(dir, name), text)
+  const index: object[] = []
+  const add = (chapter: string, text: string, reads: Reads, more: object) => {
+    const kind = /FileTime/.test(text) ? '文件计时' : '章节计时'
+    const track = route(chapter, text, reads, kind)
+    const at = `tracks/${chapter}_${track.sha256.slice(0, 12)}.json`
+    put('routes/' + at, JSON.stringify(track))
+    const { 章, sha256, 总计时, 计时种类 } = track
+    index.push({ 章, sha256, 总计时, 计时种类, 路线: at, ...more })
+  }
+  const clockOf = (text: string) => {
+    const m = /(FileTime|ChapterTime): ([\d:.]+)\((\d+)\)/.exec(text)
+    return m && { 种类: m[1] === 'FileTime' ? '文件计时' : '章节计时', 时间: m[2], 帧: +m[3] }
+  }
+  let sum = 0
+  const list = []
+  for (const id of [...CHAPTERS, '5S']) {
+    const official = repo.at(repo.head, id + '.tas')!
+    const ours = mine.find((m) => m.chapter === id)
+    const text = ours?.text ?? official
+    const saved = (clockOf(official)?.帧 ?? 0) - (clockOf(text)?.帧 ?? 0)
+    sum += saved
+    put(id + '.tas', text)
+    for (const c of ours?.changes ?? []) if (c.single) put(c.single, c.text!)
+    list.push({
+      章: id,
+      上游: { 计时: clockOf(official), 'SHA-256': hash(official) },
+      我们: { 计时: clockOf(text), 文件名: id + '.tas', 'SHA-256': hash(text), 比上游快几帧: saved },
+      改动: (ours?.changes ?? []).map((c) => ({
+        房间: c.room,
+        帧: c.frames,
+        谁找到的: c.by ?? '甲会话',
+        日期: '2030-01-04',
+        单处文件: c.single ?? '',
+        状态: c.state ?? '在用',
+      })),
+      核对: { 实机: '通过 2030-01-04' },
+      附属文件: id === '5A' ? ['5S.tas'] : [],
+    })
+    if (id === '5S') continue
+    put(`routes/rooms/${id}.json`, JSON.stringify({ rooms: ['r-01', 'r-02', 'r-03'].map(map) }))
+    if (!tracks.includes(id)) continue
+    const { reads } = await repo.textAt(repo.head, id + '.tas')
+    add(id, official, reads, { 版本: '官方现行版', 提交: repo.log(id + '.tas')[0].sha.slice(0, 7) })
+    if (ours) add(id, text, reads, { 版本: '我们的' })
+  }
+  put('routes/index.json', JSON.stringify(index))
+  put('fastest.json', JSON.stringify({ 合计快几帧: sum, 章: list }))
+  put(`试验_${words.length}处_各章优化说明汇总.txt`, words.join('\n'))
+}
+export const EXTRA: Extra = {
+  who: [
+    ['甲会话', 'Player A with Model X'],
+    ['乙', 'Player B'],
+  ],
+  texts: {},
+  notes: {},
+  unclear: {},
+  leads: [],
+  kept: [],
+}

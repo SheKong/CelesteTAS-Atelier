@@ -10,6 +10,8 @@ import { DB, stats, type Store } from './store.js'
 import { DiscordFailure, discordOAuth } from './discord.js'
 import { passwordAuth } from './password.js'
 import { intake } from './intake.js'
+import { nextRoutes } from './next.js'
+import type { Fetch } from './next-official.js'
 
 function authenticate(db: Store, ctx: Context): Actor | undefined {
   const header = ctx.req.header('Authorization')
@@ -77,7 +79,8 @@ async function requestBody(ctx: Context, max: number) {
     throw new Problem('INVALID_INPUT', 400)
   }
 }
-export function makeApp(db: DB, origin: string, devUsers?: string[]) {
+/** `github` stands in for the network in tests. */
+export function makeApp(db: DB, origin: string, devUsers?: string[], github?: Fetch) {
   const demo = !!devUsers
   check(
     !demo ||
@@ -109,7 +112,7 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
     if (!auth && demo && err.code === 'TEMPORARILY_UNAVAILABLE') console.error(e)
     const request_id = ctx.res.headers.get('X-Request-ID') || uid('req')
     if (err.status === 429) ctx.header('Retry-After', String(err.details.retry_after))
-    if ([403, 409, 503].includes(err.status))
+    if ([403, 409, 503].includes(err.status) && !ctx.req.path.startsWith('/api/next/'))
       await db.pool
         .query('insert into atelier.errors(request_id,code) values ($1,$2)', [request_id, err.code])
         .catch(() => {})
@@ -210,6 +213,7 @@ export function makeApp(db: DB, origin: string, devUsers?: string[]) {
     })
     return c.redirect(origin + '/me')
   })
+  nextRoutes(app, db.pool, origin, github)
   app.all('/api/v1/*', async (c) => {
     const req = c.req,
       path = req.path.slice(8),

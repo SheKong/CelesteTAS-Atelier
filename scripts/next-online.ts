@@ -1,0 +1,170 @@
+// The database the public site uses. Its password stays with the site: this computer gets an account of
+// its own, which can read the old tables and write only the new ones. Before the first write the old
+// tables are copied here and the copy is restored once, to know that it works.
+import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
+import pg from 'pg'
+import { DB, pool, tables, type Table } from '../server/store.js'
+import { backup, restore } from './bundle.js'
+import { Refused } from './next-build.js'
+import { local } from './local.js'
+
+const ACCOUNT = 'atelier_sync'
+const beside = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
+/** `host` is filled in once one has answered. */
+type Online = { ref: string; region: string; password: string; host?: string }
+
+/** What PostgreSQL keeps instead of a password. This is what gets pasted, never the password. */
+export function verifier(password: string, salt = randomBytes(16), rounds = 4096) {
+  const salted = pbkdf2Sync(password, salt, rounds, 32, 'sha256')
+  const sign = (text: string) => createHmac('sha256', salted).update(text).digest()
+  const stored = createHash('sha256').update(sign('Client Key')).digest('base64')
+  const server = sign('Server Key').toString('base64')
+  return `SCRAM-SHA-256$${rounds}:${salt.toString('base64')}$${stored}:${server}`
+}
+
+export const accountSql = (
+  password: string,
+) => `-- For Supabase: SQL Editor, paste, Run. Running it again does no harm.
+-- 1. The new tables. Nothing in schema atelier is changed.
+${beside('../migrations/002-next.sql').trim()}
+
+-- 2. An account that reads the old tables and writes only the new ones. The old tables have row security
+--    on and no policy, so without bypassrls it would see them empty.
+do $$ begin
+  if not exists (select 1 from pg_roles where rolname='${ACCOUNT}') then create role ${ACCOUNT}; end if;
+end $$;
+alter role ${ACCOUNT} with login bypassrls connection limit 10 password '${verifier(password)}';
+grant usage on schema atelier, atelier_next to ${ACCOUNT};
+grant select on all tables in schema atelier to ${ACCOUNT};
+grant select, insert, update, delete on all tables in schema atelier_next to ${ACCOUNT};
+
+-- 3. What came of it. old_tables is 16 and can_write_old is 0.
+select count(*) filter (where schemaname='atelier') as old_tables,
+  count(*) filter (where schemaname='atelier' and
+    has_table_privilege('${ACCOUNT}', schemaname||'.'||tablename, 'insert,update,delete,truncate')) as can_write_old,
+  count(*) filter (where schemaname='atelier_next') as new_tables
+from pg_tables where schemaname in ('atelier','atelier_next');
+`
+
+/** Makes up a password, keeps it on this computer, and writes the SQL that lets it in. Asked again it
+ *  keeps the password, unless `renew` says that the old one is no longer secret. */
+export function account(folder: string, ref: string, region: string, renew = false) {
+  if (!/^[a-z]{20}$/.test(ref) || !/^[a-z]+-[a-z]+-\d$/.test(region))
+    throw new Refused('要写明 Supabase 的项目编号和地区，比如 account abcdefghijklmnopqrst eu-west-1')
+  mkdirSync(folder, { recursive: true })
+  const secret = join(folder, 'online.json')
+  const had = existsSync(secret) ? (JSON.parse(readFileSync(secret, 'utf8')) as Online) : undefined
+  const same = had?.ref === ref ? had : undefined
+  const password = same && !renew ? same.password : randomBytes(24).toString('hex')
+  writeFileSync(secret, JSON.stringify({ ...same, ref, region, password }), { mode: 0o600 })
+  const file = join(folder, 'account.sql')
+  const sql = accountSql(password)
+  writeFileSync(file, sql)
+  return { sql, file, secret }
+}
+
+/** Connects as that account. The project's own host has no IPv4 address, its poolers do. */
+export async function online(folder: string) {
+  if (process.env.DATABASE_URL) {
+    const db = pool(process.env.DATABASE_URL)
+    return { db, where: `线上库（${new URL(process.env.DATABASE_URL).hostname}）` }
+  }
+  const at = join(folder, 'online.json')
+  if (!existsSync(at)) throw new Refused('这台电脑还没有线上库的账号。先跑 npm run next -- account')
+  const to = JSON.parse(readFileSync(at, 'utf8')) as Online
+  const hosts = to.host
+    ? [to.host]
+    : ['aws-1', 'aws-0'].map((cluster) => `${cluster}-${to.region}.pooler.supabase.com`)
+  let last = ''
+  for (const host of hosts) {
+    const db = new pg.Pool({
+      host,
+      port: 5432,
+      user: `${ACCOUNT}.${to.ref}`,
+      password: to.password,
+      database: 'postgres',
+      ssl: { ca: beside('supabase-ca.crt') },
+      max: 4,
+      connectionTimeoutMillis: 10000,
+      allowExitOnIdle: true,
+    })
+    db.on('error', () => {})
+    try {
+      await db.query('select 1')
+      if (!to.host) writeFileSync(at, JSON.stringify({ ...to, host }), { mode: 0o600 })
+      return { db, where: `线上库（${host}）` }
+    } catch (e) {
+      await db.end()
+      last = e instanceof Error ? e.message : String(e)
+      if (/password authentication/i.test(last)) break
+    }
+  }
+  throw new Refused(`连不上线上库：${last}。account.sql 贴进 Supabase 跑过了吗？`)
+}
+
+const NAMES: Partial<Record<Table, string>> = {
+  candidates: '改法',
+  opportunities: '机会',
+  baselines: '底稿',
+  projects: '章节',
+  reviews: '评价',
+  activities: '动态',
+  imports: '导入记录',
+  events: '操作记录',
+  accounts: '账号',
+  agents: '代理',
+  blobs: '底稿原文',
+}
+/** Every row of a backup, in an order of its own. */
+const lines = (dir: string) =>
+  Object.fromEntries(
+    readdirSync(dir)
+      .filter((f) => f.endsWith('.jsonl.gz'))
+      .map((f) => [
+        f,
+        gunzipSync(readFileSync(join(dir, f)))
+          .toString()
+          .split('\n')
+          .filter(Boolean)
+          .sort(),
+      ]),
+  )
+
+/** Copies the old tables to a new folder here, restores the copy into an empty database and compares. */
+export async function keep(db: pg.Pool, folder: string, say: (s: string) => void, port = 55683) {
+  mkdirSync(folder, { recursive: true })
+  const dir = join(folder, new Date().toLocaleString('sv-SE').replace(/[-:]/g, '').replace(' ', '-'))
+  const there = await new DB(db).tx(false, async (d, sql) => {
+    backup(d, dir)
+    const count = tables.map((t) => `select '${t}' as t,count(*)::int as n from atelier.${t}`)
+    return (await sql.query(count.join(' union all '))).rows as { t: Table; n: number }[]
+  })
+  say(`备份好了：${dir}`)
+  const again = dir + '-restored'
+  const env = await local(port)
+  try {
+    await env.db.tx(true, (d) => restore(d, dir))
+    // Read it back from the database, not from what restore had in memory.
+    await new DB(env.db.pool).tx(false, (d) => backup(d, again))
+    const [kept, back] = [lines(dir), lines(again)]
+    const wrong: string[] = []
+    for (const { t, n } of there) {
+      if (t === 'tokens') continue
+      const [a, b] = [kept[t + '.jsonl.gz'], back[t + '.jsonl.gz']]
+      const same = a.length === n && a.join('\n') === b.join('\n')
+      if (!same) wrong.push(t)
+      say(`  ${same ? '✓' : '✗'} ${NAMES[t] ?? t}：线上 ${n}，备份 ${a.length}，恢复后 ${b.length}`)
+    }
+    if (wrong.length) throw new Refused(`恢复出来的和线上的对不上：${wrong.join('、')}`)
+  } finally {
+    await env.stop()
+    rmSync(again, { recursive: true, force: true })
+  }
+  say('在这台电脑的空库里恢复过一次，逐行都一样。')
+  say('登录凭证、限流计数、请求和报错记录不在里面，它们会自己过期。')
+  say('备份里有真实用户的编号，别发给别人，也别放进仓库。')
+  return dir
+}

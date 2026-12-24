@@ -21,6 +21,8 @@ const server = await createServer({
       name: 'local-api',
       configureServer(v) {
         v.middlewares.use((req, res, next) => {
+          // Vercel does this with a rewrite.
+          if (/^\/next(?=$|[?#])/.test(req.url || '')) req.url = req.url!.replace('/next', '/next/')
           if (/^\/(api\/|join(\.zh)?\.txt|openapi\.json)/.test(req.url || '')) void listener(req, res)
           else next()
         })

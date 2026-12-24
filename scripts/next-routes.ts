@@ -1,0 +1,249 @@
+// Cuts an exported route (one whole chapter, frame by frame) and a chapter's room maps into rooms.
+// Runs on the maintainer's machine only: the site stores and serves the finished pieces.
+// The keys pressed are not copied into a piece. It says which line of the .tas each frame comes from.
+import { frames, rooms, type Line } from '../next/core.js'
+import { check } from '../server/core.js'
+
+type Runs<T extends unknown[]> = [row: number, ...T][]
+/** A route file as exported. A row is one frame of the game, counted from 0. */
+export type Track = {
+  章: string
+  sha256: string
+  n: number
+  总计时: number
+  计时种类: string
+  没放的: number
+  tas展开后行数: number
+  段: { 行: [number, number] }[]
+  房间: [name: string, first: number, last: number][]
+  行号: [row: number, input: number][]
+  插入: [row: number, frames: number][]
+  事件: [row: number, kind: string, ...rest: unknown[]][]
+  t: string
+  px: number[]
+  py: number[]
+  sx: number[]
+  sy: number[]
+  vx: number[]
+  vy: number[]
+  st: [number, string][]
+  d: string
+  g: string
+  f: string
+  boxes: number[][]
+  bx: [number, number][]
+  pn: Record<string, string | Runs<unknown[]>>
+  mv: Record<string, Record<string, { s: [number, number, number, number?][]; e?: number }>>
+}
+export type RoomMap = {
+  name: string
+  x: number
+  y: number
+  w: number
+  h: number
+  solids: string[]
+  ents: {
+    t: string
+    id: number
+    x: number
+    y: number
+    k: string
+    d?: unknown
+    b: (string | number)[][] | null
+  }[]
+}
+export type Entity = {
+  t: string
+  id: string
+  x: number
+  y: number
+  k: string
+  d?: unknown
+  b: (string | number)[][]
+}
+/** Things a player neither touches nor sees. Drawing them would only hide the route. */
+const HIDDEN =
+  /Trigger$|^(NPC|SummitCheckpoint$|Checkpoint$|Lookout|Door$|Torch$|TheoCrystalPedestal$|Trapdoor$|BlockField$|DreamMirror$|Gondola$|FloatingDebris$)/
+
+/** The entry of a [row, …] list in force on a row. */
+function at<T extends [number, ...unknown[]]>(runs: T[], row: number) {
+  let a = 0
+  let b = runs.length
+  while (a < b) {
+    const m = (a + b) >> 1
+    if (runs[m][0] <= row) a = m + 1
+    else b = m
+  }
+  return a - 1
+}
+/** A [row, …] list limited to rows from…to and counted from there, starting with what was in force. */
+const part = <T extends [number, ...unknown[]]>(runs: T[], from: number, to: number) =>
+  runs
+    .slice(Math.max(0, at(runs, from)))
+    .filter(([row]) => row <= to)
+    .map(([row, ...rest]) => [Math.max(0, row - from), ...rest] as unknown as T)
+const spread = (runs: [number, unknown][], length: number) =>
+  runs.map(([row, v], i) => [(runs[i + 1]?.[0] ?? length) - row, v] as const)
+const sums = (deltas: number[]) => {
+  let v = 0
+  return deltas.map((d) => (v += d))
+}
+
+export function mapOf(room: RoomMap) {
+  return {
+    name: room.name,
+    x: room.x,
+    y: room.y,
+    w: room.w,
+    h: room.h,
+    solids: room.solids,
+    ents: room.ents
+      .filter((e) => e.b?.length && !HIDDEN.test(e.t))
+      .map((e): Entity => ({
+        t: e.t,
+        id: `${e.t}#${e.id}`,
+        x: e.x,
+        y: e.y,
+        k: e.k,
+        ...('d' in e ? { d: e.d } : {}),
+        b: e.b!.map((b) => (b[0] === '方' ? b.slice(1) : b)),
+      })),
+  }
+}
+
+/** Every visit to a room, in order, with the label the .tas file has for it (null when it has none). */
+export function cut(track: Track, lines: Line[], maps: Map<string, RoomMap>) {
+  const input = frames(lines)
+  check(input.length === track.tas展开后行数, 'ROUTE_DOES_NOT_FIT_THE_FILE')
+  const px = sums(track.px)
+  const py = sums(track.py)
+  const enters = track.事件.filter((e) => e[1] === 'room').map((e) => e[0])
+  const segment = (row: number) => track.段.find(({ 行: [a, b] }) => a <= row && row <= b)!.行
+  const starts = track.房间.map((r) => r[1])
+  /** The flat line pressed on a row, or -1 for a frame the pause command adds by itself. */
+  const lineOf = (row: number) => {
+    if (track.插入.some(([from, n]) => from <= row && row < from + n)) return -1
+    const [from, first] = track.行号[at(track.行号, row)]
+    return input[first + row - from] ?? -1
+  }
+  const visits = track.房间.map(([name, from, last]) => {
+    const end = segment(from)[1]
+    const next = enters.find((row) => row >= from)
+    // The last row is the one on which the next room begins.
+    const to = next === undefined || next > end || next > last + 1 ? Math.min(last, end) : next
+    const rows = to - from + 1
+    const slice = <T>(list: T[]) => list.slice(from, to + 1)
+    const delta = (list: number[]) => slice(list).map((v, i) => (i ? v - list[from + i - 1] : v))
+    const pn: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(track.pn)) {
+      if (typeof value === 'string') pn[key] = value.slice(from, to + 1)
+      else if (key === 'jk') {
+        // Still rising from a jump on entry: say which one, or that the game threw us up into the room.
+        const i = at(value, from)
+        const held = parseInt((track.pn.j as string)[from], 36)
+        const first = i >= 0 && from - value[i][0] <= 14 ? value[i][1] : '进房上冲'
+        pn[key] = [
+          ...(held ? [[0, first]] : []),
+          ...value.filter(([row]) => from < row && row <= to).map(([row, kind]) => [row - from, kind]),
+        ]
+      } else if (key === 'mf')
+        pn[key] = part(value, from, to).map(([row, v]) => [row, Math.round((v as number) * 100) / 100])
+      else pn[key] = part(value, from, to)
+    }
+    const home = new Map(maps.get(name)?.ents.map((e) => [`${e.t}#${e.id}`, [e.x, e.y]]))
+    const mv: Record<string, number[][]> = {}
+    const on: Record<string, number[][]> = {}
+    const gone: Record<string, number> = {}
+    for (const [id, { s, e = Infinity }] of Object.entries(track.mv[name] ?? {})) {
+      if (HIDDEN.test(id.split('#')[0])) continue
+      if (from <= e && e < to - 1) gone[id] = e - from
+      const seen = part(s, from, to)
+      if (!seen.length || s[0][0] > to || e < from) continue
+      const moves = seen.filter((v, i) => !i || v[1] !== seen[i - 1][1] || v[2] !== seen[i - 1][2])
+      const live = seen.filter((v, i) => v.length > 3 && (!i || v[3] !== seen[i - 1][3]))
+      const start = home.get(id)
+      if (moves.length > 1 || !start || start[0] !== moves[0][1] || start[1] !== moves[0][2])
+        mv[id] = moves.map((v) => v.slice(0, 3) as number[])
+      if (live.some((v) => !v[3])) on[id] = live.map((v) => [v[0], v[3]!])
+    }
+    // Row r shows what was pressed on row r-1, so the first line belongs to row 1.
+    const runs: [frames: number, line: number][] = []
+    const until = Math.min(starts.find((row) => row > from) ?? Infinity, segment(from)[1])
+    for (let row = from + 1; row <= until; row++) {
+      const line = lineOf(row)
+      const run = runs[runs.length - 1]
+      if (run && run[1] === line) run[0]++
+      else runs.push([1, line])
+    }
+    const t = track.t.slice(from + 1, to + 1)
+    const before = Math.max(0, from - 1)
+    return {
+      name,
+      body: {
+        timer: t.split('1').length - 1,
+        t,
+        px: delta(px),
+        py: delta(py),
+        sx: slice(track.sx),
+        sy: slice(track.sy),
+        vx: slice(track.vx),
+        vy: slice(track.vy),
+        x0: [px[before] + track.sx[before], py[before] + track.sy[before]],
+        st: spread(part(track.st, from, to), rows),
+        d: track.d.slice(from, to + 1),
+        g: track.g.slice(from, to + 1),
+        f: track.f.slice(from, to + 1),
+        bx: spread(part(track.bx, from, to), rows)
+          .map(([n, v]) => String(v).repeat(n))
+          .join(''),
+        boxes: track.boxes,
+        pn,
+        mv,
+        on,
+        gone,
+        runs,
+      },
+    }
+  })
+  // A label sits a few frames before or after the game really changes rooms, so each one goes with
+  // the visit it shares most frames with.
+  const owner = new Map<number, string>()
+  for (const r of rooms(lines)) for (const i of r.at) owner.set(i, r.id)
+  const shared = new Map<string, Map<number, number>>()
+  visits.forEach((v, n) => {
+    for (const [count, line] of v.body.runs) {
+      const id = owner.get(line)
+      if (!id) continue
+      if (!shared.has(id)) shared.set(id, new Map())
+      shared.get(id)!.set(n, (shared.get(id)!.get(n) ?? 0) + count)
+    }
+  })
+  const labels: Record<string, number> = {}
+  for (const [id, by] of shared) {
+    const [n] = [...by].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]
+    labels[id] = n
+  }
+  return { visits, labels, without: unseen() }
+
+  /** Rooms the route leaves out although keys are pressed in them. Waiting and menus do not count. */
+  function unseen() {
+    const added = new Set(track.插入.flatMap(([row, n]) => Array.from({ length: n }, (_, i) => row + i)))
+    const shown = new Set<number>()
+    track.行号.forEach(([row, first], i) => {
+      const end = track.行号[i + 1]?.[0] ?? track.n
+      for (let r = row; r < end; r++) if (!added.has(r)) shown.add(first + r - row)
+    })
+    const left = new Map<string, { pressed: number; begun: boolean }>()
+    input.forEach((line, i) => {
+      const id = owner.get(line)
+      if (!id) return
+      if (!left.has(id)) left.set(id, { pressed: 0, begun: false })
+      const room = left.get(id)!
+      if (shown.has(i)) room.begun = true
+      else if (!room.begun && /^\s*\d+\s*,/.test(lines[line][0])) room.pressed++
+    })
+    return [...left].flatMap(([id, { pressed, begun }]) =>
+      pressed > 10 ? [begun ? `${id} 的前半` : id] : [],
+    )
+  }
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>CelesteTAS Atelier</title>
+    <link rel="icon" href="/peak.svg" />
+    <link rel="alternate" type="application/json" href="/api/next/index.json" title="给 AI 的同样内容" />
+    <link rel="stylesheet" href="/next/style.css" />
+    <script type="module" src="/next/app.ts"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">跳到内容</a>
+    <header class="top-bar">
+      <a class="brand" href="#home">
+        <svg viewBox="0 0 24 20" aria-hidden="true"><path d="M1 19 9 3l4.5 8L16 7l7 12z" /></svg>
+        <b><span>CelesteTAS </span>Atelier</b></a
+      >
+      <nav aria-label="主导航">
+        <a href="#home">优化点</a><a href="#records">各章记录</a><a href="#submit">提交</a
+        ><a href="#archive">归档</a><a href="#ai">给 AI</a>
+      </nav>
+      <p class="trial">试用版<span>，只能看，还不能交</span>。<a href="/">旧首页</a></p>
+    </header>
+    <main id="main" tabindex="-1"><p class="wait">正在取列表…</p></main>
+    <footer>
+      <p>
+        官方版来自
+        <a href="https://github.com/VampireFlower/CelesteTAS" target="_blank" rel="noopener"
+          >CelesteTAS 官方仓库</a
+        >。这里收录的改动有 AI 参与，按社区约定请不要提交到人类 TAS 仓库。
+      </p>
+      <p id="checked"></p>
+    </footer>
+  </body>
+</html>

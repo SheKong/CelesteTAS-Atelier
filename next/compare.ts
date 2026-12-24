@@ -1,0 +1,1019 @@
+// Two versions of one room side by side: the routes drawn frame by frame, the status panel, and the
+// keys. Drawing, panel and wording follow the sample they were approved with.
+import { get, type Entity, type Piece, type RoomMap, type RoomWays, type TextPage, type Way } from './api.js'
+import { flat, rooms, type Line } from './core.js'
+import { entity } from './entities.js'
+import { copy, fromText, list, match, pad, type Book, type Match } from './keys.js'
+import { LAG, PANEL, last, unpack, type Route } from './route.js'
+
+/** A room to compare. A file that was just dropped in brings its own lines and has no route. */
+export type Compared = Omit<RoomWays, 'versions'> & {
+  versions: (Way & { raw?: string[]; first?: number })[]
+}
+type Side = Omit<Way, 'route'> & {
+  raw: string[]
+  numbers: number[] | null
+  book: Book
+  route: Route | null
+}
+export type Options = {
+  chapter: string
+  room?: string
+  a?: string
+  b?: string
+  /** The lines come from a file in this browser. */
+  fresh?: boolean
+  onPick?: (a: string, b: string, room: string) => void
+}
+type View = [x: number, y: number, w: number, h: number]
+type Context = CanvasRenderingContext2D
+const COLOURS = ['bg', 'ink', 'sub', 'line', 'wall', 'edge', 'same', 'red', 'grid', 'dot', 'mid'] as const
+
+const HTML = `
+<div class="seg rooms" id="rms" role="group" aria-label="房间" hidden></div>
+<div class="pick" id="pick">
+<label><i></i>甲<select id="pa"></select></label><label><i></i>乙<select id="pb"></select></label></div>
+<p class="sub" id="what" hidden></p><p class="ctl" id="solo" hidden><button>和官方旧版比</button></p>
+<p class="note" id="nort" role="status" hidden></p>
+<div class="work" id="work" hidden>
+<div class="top"><div class="scr" id="scr"><canvas id="stage" role="img" aria-label="房间里两条路线的位置"></canvas></div>
+<div class="ctl"><button id="bk" aria-label="退一帧">‹</button><button id="play">播放</button>
+<button id="fw" aria-label="进一帧">›</button><span id="lead" role="status"></span></div></div>
+<div class="more" id="more">
+<canvas id="map" tabindex="0" role="img" aria-label="整间房的缩略图，点哪里跳到哪里"></canvas>
+<div class="ctl"><button id="jump">跳到不同处</button><button id="nj">下一次起跳</button><button id="nd">下一次冲刺</button>
+<div class="seg" id="spd" role="group" aria-label="速度"><button data-v="1">原速</button><button data-v=".5">½</button><button data-v=".25">¼</button><button data-v=".1">⅒</button></div>
+<div class="seg" id="zm" role="group" aria-label="放大"><button data-v="1">整屏</button><button data-v="2">2×</button><button data-v="4">4×</button><button data-v="8">8×</button></div></div>
+<ul class="key"><li><i></i>碰撞箱</li><li><i class="h"></i>伤害箱</li><li><i class="t"></i>触发范围</li>
+<li id="kz" hidden><i class="z"></i>淡的刺球这一帧还没醒，碰到不会死</li>
+<li><i class="p"></i>角色坐标 Pos，含亚像素，8× 看得最清楚</li><li><i class="j"></i>起跳</li>
+<li>方格 8×8 像素，数字是坐标</li>
+<li id="k8" hidden><i class="b"></i>中心是整数坐标，也就是碰撞箱底边正中；点出了框，箱子就挪一个像素</li></ul>
+</div>
+<section class="panel" aria-label="状态面板"><table><colgroup><col><col><col></colgroup>
+<thead><tr><th></th><th>甲</th><th>乙</th></tr></thead><tbody id="pn"></tbody></table>
+<p class="sub">项目和算法照 Celeste Studio 的面板（CelesteTAS 3.47.1），数字是还剩几帧，不显示就是没有。一步是游戏里的一帧，冻结帧也走；早几帧按章节计时比，冻结的时候计时不走。</p></section>
+</div>
+<div id="keys" hidden>
+<h2 id="hd">按键差在哪</h2>
+<p class="sub" id="cap">一行是一份按键，从左到右是整间房。灰的两边一样，上色的不一样<span id="hs">，上沿的短线是起跳。点一下跳过去</span>。</p>
+<canvas id="strip" role="img" aria-label="两份按键的对照条"></canvas>
+<div class="two" id="two"><div><h3 id="na"></h3><pre id="ta" tabindex="0" aria-label="甲的按键"></pre></div>
+<div><h3 id="nb"></h3><pre id="tb" tabindex="0" aria-label="乙的按键"></pre></div></div>
+<div class="ctl"><button id="cp">复制乙这间房的全部按键</button><span id="cps" class="sub" role="status"></span></div></div>`
+
+/* ---------- getting a version ---------- */
+const opened = new Map<string, Promise<{ lines: Line[]; rooms: ReturnType<typeof rooms> }>>()
+function textOf(chapter: string, text: string) {
+  const path = `text/${chapter.toLowerCase()}/${text}.json`
+  let found = opened.get(path)
+  if (!found) {
+    found = get<TextPage>(path).then((t) => {
+      const lines = flat(t.lines, t.reads, t.path)
+      return { lines, rooms: rooms(lines) }
+    })
+    found.catch(() => opened.delete(path))
+    opened.set(path, found)
+  }
+  return found
+}
+async function side(chapter: string, room: string, way: Compared['versions'][number]): Promise<Side> {
+  if (way.raw) {
+    const from = way.first ?? 0
+    const numbers = way.raw.map((_, i) => from + i)
+    return { ...way, raw: way.raw, numbers, book: fromText(way.raw), route: null }
+  }
+  const [text, piece] = await Promise.all([
+    textOf(chapter, way.text),
+    way.route ? get<Piece>(`routes/${way.route}.json`) : null,
+  ])
+  const found = text.rooms.find((r) => r.id === room)!
+  // Same keys as in the file the page talks about, but its line numbers may have moved.
+  const shift = way.lines && way.lines[2] === found.raw.length ? way.lines[1] - found.line : 0
+  const own = found.at.map((i) => text.lines[i][2])
+  const numbers = way.lines && way.lines[2] !== found.raw.length ? null : own.map((n) => n + shift)
+  return {
+    ...way,
+    raw: found.raw,
+    numbers,
+    book: fromText(found.raw),
+    route: piece && unpack(piece, text.lines, found.raw, found.at),
+  }
+}
+
+/** Is the player of one route ever at this place on the other? */
+const close = (u: Route, w: Route) =>
+  Array.from(u.x, (x, i) => {
+    for (let k = Math.max(0, i - 40); k < Math.min(w.rows, i + 41); k++)
+      if (Math.abs(w.x[k] - x) + Math.abs(w.y[k] - u.y[i]) < 0.6) return true
+    return false
+  })
+
+export function mount(el: HTMLElement, places: Compared[], o: Options) {
+  el.classList.add('cmp')
+  el.innerHTML = HTML
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => el.querySelector<T>('#' + id)!
+  const canvas = (id: string) => $<HTMLCanvasElement>(id)
+  const off = new AbortController()
+  function on<K extends keyof HTMLElementEventMap>(
+    t: EventTarget,
+    kind: K,
+    f: (e: HTMLElementEventMap[K]) => void,
+  ) {
+    t.addEventListener(kind, f as EventListener, { signal: off.signal })
+  }
+
+  let place = places[0]
+  let picked: [a: string, b: string] = ['', '']
+  let solo = false
+  let A: Side
+  let B: Side
+  let map: RoomMap | null = null
+  /** The routes there are. With only one, the picture shows that one. */
+  let routes: [a: Route | null, b: Route | null] | null = null
+  let m: Match | null = null
+  let near: [a: boolean[], b: boolean[]] = [[], []]
+  let row = 0
+  let playing = false
+  let speed = 0.25
+  let zoom = 2
+  let ratio = 9 / 16
+  let visible = true
+  let turn = 0
+  let colour = {} as Record<(typeof COLOURS)[number], string>
+  let small: { key: string; picture: HTMLCanvasElement } | null = null
+
+  const both = () => !!(routes?.[0] && routes[1])
+  const drawn = (): Route[] => (routes ?? []).flatMap((v) => (v ? [v] : []))
+  const books = (): [Book, Book] => (both() ? [routes![0]!.keys, routes![1]!.keys] : [A.book, B.book])
+  const end = () => Math.max(1, ...drawn().map((v) => v.rows)) - 1
+
+  /* ---------- canvas. s: device points per game pixel. d: the screen's own scale ---------- */
+  function fit(c: HTMLCanvasElement, ratio: number): [g: Context, w: number, h: number, d: number] {
+    const w = c.clientWidth
+    const h = Math.round(w * ratio)
+    const d = Math.min(3, devicePixelRatio || 1)
+    if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) {
+      c.width = Math.round(w * d)
+      c.height = Math.round(h * d)
+      c.style.height = h + c.offsetHeight - c.clientHeight + 'px'
+    }
+    return [c.getContext('2d')!, c.width, c.height, d]
+  }
+  function readColours() {
+    const probe = document.createElement('i')
+    el.append(probe)
+    for (const k of COLOURS) {
+      probe.style.color = `var(--${k})`
+      colour[k] = getComputedStyle(probe).color
+    }
+    probe.remove()
+    small = null
+  }
+  /** Text on the picture, with an outline so that it can be read on anything. */
+  function write(
+    g: Context,
+    d: number,
+    text: string | number,
+    x: number,
+    y: number,
+    ink: string,
+    size: number,
+    align: CanvasTextAlign,
+    line: CanvasTextBaseline,
+    bold = false,
+  ) {
+    g.font = `${bold ? 700 : 400} ${size * d}px system-ui, sans-serif`
+    g.textAlign = align
+    g.textBaseline = line
+    g.lineJoin = 'round'
+    g.lineWidth = 3.5 * d
+    g.strokeStyle = colour.bg
+    g.fillStyle = ink
+    g.strokeText(String(text), x, y)
+    g.fillText(String(text), x, y)
+  }
+  /** Squares of eight pixels, in line with the walls. Every pixel when there is room for it. */
+  function grid(g: Context, s: number, d: number, [x, y, w, h]: View) {
+    const steps: [number, string][] =
+      zoom > 4
+        ? [
+            [1, colour.grid],
+            [8, colour.mid],
+          ]
+        : s / d >= 6
+          ? [
+              [1, colour.dot],
+              [8, colour.grid],
+            ]
+          : [[8, colour.grid]]
+    for (const [step, ink] of steps) {
+      g.strokeStyle = ink
+      g.lineWidth = d / s
+      g.beginPath()
+      for (let i = Math.ceil(x / step) * step; i <= x + w; i += step) {
+        g.moveTo(i, y)
+        g.lineTo(i, y + h)
+      }
+      for (let i = Math.ceil(y / step) * step; i <= y + h; i += step) {
+        g.moveTo(x, i)
+        g.lineTo(x + w, i)
+      }
+      g.stroke()
+    }
+  }
+  /** Coordinates on the grid lines, the same numbers as Pos in the panel. */
+  function coordinates(g: Context, s: number, d: number, from: number, [x, y, w, h]: View) {
+    let step = 8
+    while (step * s < 46 * d) step *= 2
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    for (let i = Math.ceil(x / step) * step; i <= x + w; i += step) {
+      const at = (i - x) * s
+      if (at > 20 * d && at < w * s - 18 * d)
+        write(g, d, i, from + at, 3 * d, colour.sub, 11, 'center', 'top')
+    }
+    for (let i = Math.ceil(y / step) * step; i <= y + h; i += step) {
+      const at = (i - y) * s
+      if (at > 22 * d && at < h * s - 8 * d)
+        write(g, d, i, from + 1.5 * d, at, colour.sub, 11, 'left', 'middle')
+    }
+  }
+  /** Walls. With a view, only the part of the room in it, plus the grid and the edges. */
+  function walls(g: Context, s: number, d: number, view?: View) {
+    const { x, y, solids } = map!
+    const clamp = (v: number, n: number) => Math.max(0, Math.min(n, v))
+    const across = solids[0].length
+    const down = solids.length
+    const [r0, r1, c0, c1] = view
+      ? [
+          clamp(Math.floor((view[1] - y) / 8), down),
+          clamp(Math.ceil((view[1] + view[3] - y) / 8), down),
+          clamp(Math.floor((view[0] - x) / 8), across),
+          clamp(Math.ceil((view[0] + view[2] - x) / 8), across),
+        ]
+      : [0, down, 0, across]
+    g.fillStyle = colour.wall
+    for (let r = r0; r < r1; r++)
+      for (let c = c0; c < c1;) {
+        if (solids[r][c] !== '#') {
+          c++
+          continue
+        }
+        let e = c
+        while (e < c1 && solids[r][e] === '#') e++
+        g.fillRect(x + c * 8, y + r * 8, (e - c) * 8 + 0.05, 8.05)
+        c = e
+      }
+    if (!view) return
+    grid(g, s, d, view)
+    const solid = (c: number, r: number) => r < 0 || r >= down || c < 0 || c >= across || solids[r][c] === '#'
+    g.strokeStyle = colour.edge
+    g.lineWidth = (1.2 * d) / s
+    g.beginPath()
+    for (let r = r0; r < r1; r++)
+      for (let c = c0; c < c1; c++) {
+        if (solids[r][c] !== '#') continue
+        const X = x + c * 8
+        const Y = y + r * 8
+        const edge = (x0: number, y0: number, x1: number, y1: number) => {
+          g.moveTo(x0, y0)
+          g.lineTo(x1, y1)
+        }
+        if (!solid(c, r - 1)) edge(X, Y, X + 8, Y)
+        if (!solid(c, r + 1)) edge(X, Y + 8, X + 8, Y + 8)
+        if (!solid(c - 1, r)) edge(X, Y, X, Y + 8)
+        if (!solid(c + 1, r)) edge(X + 8, Y, X + 8, Y + 8)
+      }
+    g.stroke()
+  }
+  /** Slanted lines: a hurtbox. The two players slant the other way, so they can be told apart. */
+  function hatch(
+    g: Context,
+    [x, y, w, h]: View,
+    ink: string,
+    s: number,
+    d: number,
+    { back = false, round = false } = {},
+  ) {
+    const u = d / s
+    const step = Math.min(4 * u, h * 0.7)
+    g.save()
+    g.beginPath()
+    if (round) g.arc(x + w / 2, y + h / 2, w / 2, 0, 7)
+    else g.rect(x, y, w, h)
+    g.clip()
+    g.strokeStyle = ink
+    g.lineWidth = 1.2 * u
+    g.beginPath()
+    for (let i = -h; i < w + h; i += step) {
+      g.moveTo(x + i, back ? y : y + h)
+      g.lineTo(x + i + h, back ? y + h : y)
+    }
+    g.stroke()
+    g.restore()
+  }
+  const where = (v: Route, r: number, e: Entity): [number, number] => {
+    const move = v.mv[e.id] && last(v.mv[e.id], r)
+    return move ? [move[1], move[2]] : [e.x, e.y]
+  }
+  const awake = (v: Route, r: number, e: Entity) => {
+    const on = v.on[e.id] && last(v.on[e.id], r)
+    return on ? !!on[1] : true
+  }
+  /** Things: the ground of the box, the thing itself, then a thin edge. With `than`, only those that
+   *  are somewhere else than in the other route. */
+  function things(g: Context, v: Route, r: number, s: number, d: number, see: View, than?: [Route, number]) {
+    const u = d / s
+    for (const e of map!.ents) {
+      if (r > (v.gone[e.id] ?? Infinity)) continue
+      const [x0, y0] = where(v, r, e)
+      const [w0, h0, ox, oy] = e.b[0][0] === '圆' ? [16, 16, -8, -8] : (e.b[0] as number[])
+      if (x0 + ox - 12 > see[0] + see[2] || x0 + ox + w0 + 12 < see[0]) continue
+      if (y0 + oy - 12 > see[1] + see[3] || y0 + oy + h0 + 12 < see[1]) continue
+      if (than) {
+        const [x, y] = where(than[0], than[1], e)
+        if (x === x0 && y === y0) continue
+      }
+      const live = awake(v, r, e)
+      const boxes = e.b.map((q): { at: View; round: boolean } => {
+        if (q[0] !== '圆') {
+          const [w, h, x, y] = q as number[]
+          return { at: [x0 + x, y0 + y, w, h], round: false }
+        }
+        const [, radius, , x, y] = q as number[]
+        return { at: [x0 + x - radius, y0 + y - radius, radius * 2, radius * 2], round: true }
+      })
+      if (!than) {
+        g.globalAlpha = live ? 1 : 0.3
+        for (const { at, round } of boxes) {
+          if (e.k === '碰撞' && live) {
+            g.fillStyle = colour.wall
+            g.fillRect(...at)
+          }
+          if (e.k === '伤害' && live) {
+            g.globalAlpha = 0.6
+            hatch(g, at, colour.ink, s, d, { round })
+            g.globalAlpha = 1
+          }
+        }
+        g.fillStyle = g.strokeStyle = colour.edge
+        g.lineWidth = 1.2 * u
+        entity(g, e, x0, y0)
+        g.globalAlpha = 1
+      }
+      if (!live && e.k === '伤害') continue
+      g.strokeStyle = than ? colour.red : e.k === '碰撞' || e.k === '单向' ? colour.edge : colour.ink
+      g.lineWidth = u
+      g.setLineDash(e.k === '触发' || !live ? [3 * u, 2.5 * u] : [])
+      for (const { at, round } of boxes)
+        if (round) {
+          g.beginPath()
+          g.arc(at[0] + at[2] / 2, at[1] + at[3] / 2, at[2] / 2, 0, 7)
+          g.stroke()
+        } else g.strokeRect(...at)
+      g.setLineDash([])
+    }
+  }
+  /** A route: grey where the other one goes the same way. `marks` adds every frame and every jump. */
+  function path(
+    g: Context,
+    v: Route,
+    same: boolean[],
+    ink: string,
+    u: number,
+    { marks = false, onlyOwn = false, every = false, see = undefined as View | undefined } = {},
+  ) {
+    const out = (x: number, y: number) =>
+      !!see && (x < see[0] - 8 || x > see[0] + see[2] + 8 || y < see[1] - 8 || y > see[1] + see[3] + 8)
+    for (const shared of [true, false]) {
+      g.strokeStyle = shared ? colour.same : ink
+      g.lineWidth = (shared ? 1.1 : 1.5) * u
+      g.beginPath()
+      for (let i = 1; i < v.rows; i++) {
+        if (same[i] !== shared || (out(v.x[i], v.y[i]) && out(v.x[i - 1], v.y[i - 1]))) continue
+        g.moveTo(v.x[i - 1], v.y[i - 1])
+        g.lineTo(v.x[i], v.y[i])
+      }
+      g.stroke()
+    }
+    if (!marks) return
+    for (let i = 0; i < v.rows; i++) {
+      if ((!every && same[i]) || out(v.x[i], v.y[i])) continue
+      g.fillStyle = same[i] ? colour.edge : ink
+      g.beginPath()
+      g.arc(v.x[i], v.y[i], Math.min(1.7 * u, 0.5), 0, 7)
+      g.fill()
+    }
+    for (const i of v.jumps) {
+      if ((onlyOwn && same[i]) || out(v.x[i], v.y[i])) continue
+      const x = v.x[i]
+      const y = v.y[i]
+      const q = Math.min(5 * u, 2.2)
+      g.fillStyle = same[i] ? colour.edge : ink
+      g.beginPath()
+      g.moveTo(x, y - q * 2.1)
+      g.lineTo(x + q, y - q * 0.5)
+      g.lineTo(x - q, y - q * 0.5)
+      g.fill()
+    }
+  }
+  /** The player: hitbox and hurtbox at whole pixels, and a dot at Pos, sub-pixels included. At 8× also
+   *  the square Studio draws: its middle is the whole-pixel position, half a pixel to each side. */
+  function player(g: Context, v: Route, r: number, ink: string, s: number, d: number, back: boolean) {
+    const x = v.px[r]
+    const y = v.py[r]
+    const b = v.boxes[+v.bx[r]] || v.boxes[0]
+    const u = d / s
+    const big = zoom > 4
+    const dot = (radius: number, fill: string) => {
+      g.beginPath()
+      g.arc(v.x[r], v.y[r], radius * u, 0, 7)
+      g.fillStyle = fill
+      g.fill()
+    }
+    g.strokeStyle = ink
+    g.lineWidth = 2 * u
+    g.strokeRect(x + b[2], y + b[3], b[0], b[1])
+    hatch(g, [x + b[6], y + b[7], b[4], b[5]], ink, s, d, { back })
+    g.lineWidth = u
+    g.beginPath()
+    g.moveTo(x + b[6], y + b[7] + b[5])
+    g.lineTo(x + b[6] + b[4], y + b[7] + b[5])
+    g.stroke()
+    if (big) {
+      g.setLineDash([2.5 * u, 2 * u])
+      g.strokeRect(x - 0.5, y - 0.5, 1, 1)
+      g.setLineDash([])
+    }
+    dot(big ? 4 : 3.6, colour.bg)
+    dot(big ? 3 : 2.6, ink)
+  }
+
+  /* ---------- status panel ---------- */
+  const cells = PANEL.map(([name, what, cell]) => {
+    const tr = document.createElement('tr')
+    const th = document.createElement('th')
+    th.scope = 'row'
+    const b = document.createElement('b')
+    b.textContent = name
+    th.append(b)
+    if (what) {
+      const zh = document.createElement('span')
+      zh.className = 'zh'
+      zh.textContent = what
+      th.append(' ', zh)
+    }
+    const td = ['ink', 'red'].map((ink) => {
+      const c = document.createElement('td')
+      if (!cell) {
+        c.innerHTML =
+          '<svg viewBox="-.62 -.62 1.24 1.24" aria-hidden="true">' +
+          '<path d="M-.5 0H.5M0-.5V.5" stroke="var(--line)" stroke-width=".02"/>' +
+          '<rect x="-.5" y="-.5" width="1" height="1" fill="none" stroke="currentColor" stroke-width=".04"/>' +
+          '<circle r=".08" fill="currentColor"/></svg><span class="num"></span>'
+        c.style.color = `var(--${ink})`
+      }
+      return c
+    })
+    tr.append(th, ...td)
+    $('pn').append(tr)
+    return { tr, td }
+  })
+  function panel(rows: [number, number]) {
+    PANEL.forEach(([, , cell], i) => {
+      const { tr, td } = cells[i]
+      routes!.forEach((v, k) => {
+        const r = rows[k]
+        const c = td[k]
+        c.firstElementChild?.toggleAttribute('hidden', !v)
+        if (!v) {
+          ;(c.lastElementChild ?? c).textContent = ''
+          return
+        }
+        if (!cell) {
+          const dot = c.querySelector('circle')!
+          dot.setAttribute('cx', String(v.sx[r]))
+          dot.setAttribute('cy', String(v.sy[r]))
+          const text = `左 ${(v.sx[r] + 0.5).toFixed(8)}\n上 ${(v.sy[r] + 0.5).toFixed(8)}`
+          c.lastElementChild!.textContent = text
+          return
+        }
+        const answer = cell(v, r)
+        const text = typeof answer === 'string' ? answer : answer.faint
+        if (c.textContent !== text) c.textContent = text
+        c.className = typeof answer === 'string' ? '' : 'd'
+      })
+      tr.className = td.some((c) => c.textContent) ? '' : 'off'
+    })
+  }
+
+  /* ---------- drawing ---------- */
+  function strip(rows: [number, number]) {
+    const c = canvas('strip')
+    if (!c.clientWidth || !m) return
+    const [g, w, h, d] = fit(c, Math.max(60 / c.clientWidth, 0.05))
+    const sides = books()
+    const u = w / Math.max(sides[0].keys.length, sides[1].keys.length, 1)
+    const tall = h / 2 - 5 * d
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.clearRect(0, 0, w, h)
+    sides.forEach((b, k) => {
+      const other = k ? m!.b : m!.a
+      const ink = k ? colour.red : colour.ink
+      const y = k ? h / 2 + 5 * d : 4 * d
+      for (const [s, e] of b.spans)
+        for (let i = s; i < e;) {
+          let j = i
+          while (j < e && other[j] < 0 === other[i] < 0) j++
+          g.fillStyle = other[i] < 0 ? ink : colour.wall
+          const gap = j === e ? Math.min(d, u * 0.5) : 0
+          g.fillRect(i * u, y, Math.max((j - i) * u - gap, 0.5), tall)
+          i = j
+        }
+      if (!both()) return
+      g.fillStyle = colour.sub
+      for (const i of routes![k]!.jumps) g.fillRect((i - LAG) * u, y - 4 * d, Math.max(u, 1.5 * d), 4 * d)
+      const x = Math.min(Math.max(rows[k] - LAG, 0), b.keys.length - 1) * u
+      g.fillStyle = colour.bg
+      g.fillRect(x - 2.5 * d, y - 1, 5 * d + u, tall + 2)
+      g.fillStyle = colour.ink
+      g.fillRect(x - d, y, 2 * d + u, tall)
+    })
+  }
+  function draw() {
+    if (!m || !el.isConnected) return
+    if (!routes || !map) return strip([0, 0])
+    if (!canvas('stage').clientWidth) return
+    const rows = routes.map((v) => (v ? Math.min(row, v.rows - 1) : 0)) as [number, number]
+    const two = picked[0] !== picked[1] && both()
+    const people = routes
+      .flatMap((v, k): Person[] =>
+        v ? [{ v, r: rows[k], same: near[k], ink: k ? colour.red : colour.ink, back: !!k }] : [],
+      )
+      .slice(0, two ? 2 : 1)
+    stage(people, two)
+    overview(people)
+    strip(rows)
+    panel(rows)
+    words(rows, two)
+  }
+  type Person = { v: Route; r: number; same: boolean[]; ink: string; back: boolean }
+  let views: View[] = []
+  function stage(people: Person[], two: boolean) {
+    const [g, w, h, d] = fit(canvas('stage'), ratio)
+    const s = (w * zoom) / 320
+    const tall = h / s
+    const big = zoom > 4
+    const { x: rx, y: ry, w: rw, h: rh } = map!
+    const clamp = (v: number, lo: number, hi: number) =>
+      lo > hi ? (lo + hi) / 2 : Math.min(hi, Math.max(lo, v))
+    /** One pane of the picture, `wide` from `from`, around a point, with these people in it. */
+    const pane = (from: number, wide: number, cx: number, cy: number, who: Person[]) => {
+      const vw = wide / s
+      const x = clamp(cx - vw / 2, rx, rx + rw - vw)
+      const y = clamp(cy - tall / 2, ry, ry + rh - tall)
+      const see: View = [x, y, vw, tall]
+      const [p, q] = who
+      g.save()
+      g.setTransform(1, 0, 0, 1, 0, 0)
+      g.beginPath()
+      g.rect(from, 0, wide, h)
+      g.clip()
+      g.fillStyle = colour.bg
+      g.fillRect(from, 0, wide, h)
+      g.setTransform(s, 0, 0, s, from - x * s, -y * s)
+      walls(g, s, d, see)
+      things(g, p.v, p.r, s, d, see)
+      if (q) things(g, q.v, q.r, s, d, see, [p.v, p.r])
+      people.forEach((one, i) =>
+        path(g, one.v, one.same, one.ink, d / s, {
+          marks: zoom > 1 && who.includes(one),
+          onlyOwn: !big && i > 0,
+          every: big,
+          see,
+        }),
+      )
+      for (const one of who) player(g, one.v, one.r, one.ink, s, d, one.back)
+      coordinates(g, s, d, from, see)
+      if (big) {
+        // The dot's own coordinates beside it, to hold against the numbers on the grid.
+        const X = Math.min(from + wide - 52 * d, Math.max(from + 52 * d, from + (p.v.x[p.r] - x) * s))
+        const Y = Math.min(h - 32 * d, (p.v.py[p.r] + 0.5 - y) * s + 5 * d)
+        write(g, d, p.v.x[p.r].toFixed(8), X, Y, p.ink, 12, 'center', 'top', true)
+        write(g, d, p.v.y[p.r].toFixed(8), X, Y + 14 * d, p.ink, 12, 'center', 'top', true)
+      }
+      g.restore()
+      views.push(see)
+    }
+    views = []
+    if (big) {
+      const wide = w / people.length
+      people.forEach((one, i) => {
+        pane(i * wide, wide, one.v.px[one.r], one.v.py[one.r] - 5, [one])
+        g.setTransform(1, 0, 0, 1, 0, 0)
+        g.fillStyle = colour.edge
+        if (i) g.fillRect(wide - d / 2, 0, d, h)
+        if (two)
+          write(g, d, '甲乙'[i], (i + 1) * wide - 8 * d, h - 6 * d, one.ink, 15, 'right', 'bottom', true)
+      })
+      return
+    }
+    // Too far apart for one screen: stay with the second one.
+    const p = people[0]
+    const q = people[people.length - 1]
+    const [ax, ay, bx, by] = [p.v.x[p.r], p.v.y[p.r], q.v.x[q.r], q.v.y[q.r]]
+    const far = Math.abs(ax - bx) > w / s - 30 || Math.abs(ay - by) > tall - 30
+    pane(0, w, far ? bx : (ax + bx) / 2, (far ? by : (ay + by) / 2) - 6, people)
+  }
+  function overview(people: Person[]) {
+    const { x, y, w: rw, h: rh } = map!
+    const [g, w, h, d] = fit(canvas('map'), rh / rw)
+    const s = w / rw
+    const key = [w, h, place.room, ...picked].join()
+    if (small?.key !== key) {
+      const picture = document.createElement('canvas')
+      picture.width = w
+      picture.height = h
+      const q = picture.getContext('2d')!
+      q.fillStyle = colour.bg
+      q.fillRect(0, 0, w, h)
+      q.setTransform(s, 0, 0, s, -x * s, -y * s)
+      walls(q, s, d)
+      for (const one of people) path(q, one.v, one.same, one.ink, d / s)
+      small = { key, picture }
+    }
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.drawImage(small.picture, 0, 0)
+    g.setTransform(s, 0, 0, s, -x * s, -y * s)
+    g.strokeStyle = colour.ink
+    g.lineWidth = (1.5 * d) / s
+    for (const view of views) g.strokeRect(...view)
+    const { v, r, ink } = people[people.length - 1]
+    g.fillStyle = ink
+    g.beginPath()
+    g.arc(v.x[r], v.y[r], (3.5 * d) / s, 0, 7)
+    g.fill()
+  }
+  /** Which frame this is, and how far ahead the second one is by the chapter timer. */
+  function words([, rb]: [number, number], two: boolean) {
+    const box = $('lead')
+    box.textContent = `进房第 ${row} 帧`
+    if (!two) return
+    const [a, b] = drawn()
+    const add = (text: string, bold = false) => {
+      const e = document.createElement(bold ? 'b' : 'span')
+      e.textContent = '，' + text
+      box.append(e)
+    }
+    if (row >= Math.min(a.rows, b.rows) - 1) {
+      const ahead = a.timer - b.timer
+      add(ahead ? `乙出房${ahead > 0 ? '早' : '晚'} ${Math.abs(ahead)} 帧` : '两边计时相同', true)
+      return
+    }
+    const j = rb - LAG
+    const i = j < 0 ? 0 : m!.b[j]
+    if (i < 0) return add('两边走法不同')
+    const ahead = j < 0 ? 0 : a.timed[Math.min(i + LAG, a.rows - 1)] - b.timed[rb]
+    if (ahead) add(`乙已经${ahead > 0 ? '早' : '晚'} ${Math.abs(ahead)} 帧`, true)
+    else add('到这里一样快')
+  }
+
+  /* ---------- moving through the frames ---------- */
+  /** Where the change of this page starts: a room with two changes opens at the right one. */
+  const start = () =>
+    B.id === 'new' && place.start ? Math.max(0, (books()[1].rows[place.start]?.start ?? 0) + LAG - 2) : 0
+  const fork = () => {
+    if (!both()) return 0
+    const from = start()
+    const i = near[1].indexOf(false, from)
+    return i < 0 ? from : i
+  }
+  const seek = (r: number) => {
+    row = Math.max(0, Math.min(end(), Math.round(r)))
+    draw()
+  }
+  /** Rows where the keys begin to differ. Frames only the first one has count at the place they were. */
+  function forks() {
+    const rows: number[] = []
+    m!.b.forEach((v, i) => {
+      if (v < 0) rows.push(i + LAG)
+    })
+    let j = -1
+    m!.a.forEach((v) => {
+      if (v >= 0) j = v
+      else rows.push(j + 1 + LAG)
+    })
+    rows.sort((x, y) => x - y)
+    return rows.filter((r, i) => !i || r - rows[i - 1] > 40)
+  }
+  let before = 0
+  let owed = 0
+  function tick(now: number) {
+    if (!playing) return
+    owed += Math.min(100, now - before) * 0.06 * speed
+    before = now
+    if (owed >= 1) {
+      const n = Math.floor(owed)
+      owed -= n
+      if (row + n >= end()) {
+        stop()
+        seek(end())
+      } else seek(row + n)
+    }
+    if (playing) requestAnimationFrame(tick)
+  }
+  function stop() {
+    playing = false
+    $('play').textContent = '播放'
+  }
+  function play() {
+    if (playing) return stop()
+    if (row >= end()) seek((forks().find((i) => i >= start() - 2) ?? fork()) - 6)
+    playing = true
+    owed = 0
+    before = performance.now()
+    $('play').textContent = '暂停'
+    requestAnimationFrame(tick)
+  }
+
+  /* ---------- choosing ---------- */
+  /** The overview of a tall room stands beside the picture, any other lies below it. */
+  function layout() {
+    if (!routes || !map) return
+    const k = map.h / map.w
+    const beside = k >= 1.5
+    const small = canvas('map')
+    const phone = innerWidth < 700
+    $('scr').classList.toggle('side', beside)
+    if (beside) $('scr').append(small)
+    else $('more').prepend(small)
+    if (beside) {
+      const full = $('scr').clientWidth
+      const tall = ((full * 9) / 16) * 0.92
+      small.style.width = Math.max(phone ? 44 : 56, Math.min(full * 0.22, tall / k)) + 'px'
+      if (small.clientWidth * k > tall * 1.6) small.style.width = Math.max(30, (tall * 1.6) / k) + 'px'
+    } else {
+      const share = ((phone ? 170 : 240) / k / Math.max(1, $('more').clientWidth)) * 100
+      small.style.width = Math.min(100, share) + '%'
+    }
+    // The picture of a tall room is taller too, level with its overview.
+    const wide = Math.max(1, canvas('stage').clientWidth)
+    ratio = beside ? Math.min(0.85, Math.max(9 / 16, (small.clientWidth * k) / wide)) : 9 / 16
+  }
+  const find = (id: string) => place.versions.find((v) => v.id === id)
+  /** Why there is no picture. */
+  function missing() {
+    if (o.fresh) return '刚选的文件还没有路线，先只比按键。'
+    if (routes) {
+      const [none, shown] = A.route ? [B, A] : [A, B]
+      return `${none.short}还没导出路线，图里只有${shown.short}。按键照样能比。`
+    }
+    if (place.never) return '这间房没有路线，只能看按键。'
+    return solo ? '官方现在这一版的路线还没导出，先只看按键。' : '选的这两版的路线还没导出，先只比按键。'
+  }
+  async function choose(quiet = false) {
+    stop()
+    const mine = ++turn
+    el.setAttribute('aria-busy', 'true')
+    const one = picked[0] === picked[1]
+    if (!one) solo = false
+    $<HTMLSelectElement>('pa').value = picked[0]
+    $<HTMLSelectElement>('pb').value = picked[1]
+    if (!quiet) o.onPick?.(picked[0], picked[1], place.room)
+    const note = $('nort')
+    const slow = setTimeout(() => {
+      if (mine !== turn) return
+      note.textContent = '正在取这间房…'
+      note.hidden = false
+    }, 150)
+    let ground: RoomMap | null
+    try {
+      const ways = picked.map((id) => find(id)!)
+      const routed = ways.some((v) => v.route) && place.map
+      ;[A, B, ground] = await Promise.all([
+        side(o.chapter, place.room, ways[0]),
+        side(o.chapter, place.room, ways[1]),
+        routed ? get<RoomMap>(`maps/${place.map}.json`) : null,
+      ])
+    } catch {
+      clearTimeout(slow)
+      if (mine !== turn) return
+      note.innerHTML = '这间房没取到。<button id="again">再取一次</button>'
+      note.hidden = false
+      $('again').onclick = () => void choose(true)
+      el.setAttribute('aria-busy', 'false')
+      return
+    }
+    clearTimeout(slow)
+    if (mine !== turn) return
+    small = null
+    map = ground
+    routes = map && (A.route || B.route) ? [A.route, B.route] : null
+    const [a, b] = books()
+    m = match(a.keys, b.keys)
+    // With one route there is nothing to share, so all of it is in its own colour.
+    near = both()
+      ? [close(A.route!, B.route!), close(B.route!, A.route!)]
+      : ([A, B].map((v) => Array<boolean>(v.route?.rows ?? 0).fill(false)) as typeof near)
+    $('work').hidden = !routes
+    $('keys').hidden = false
+    $('hs').hidden = $('jump').hidden = !both()
+    $('strip').style.cursor = both() ? '' : 'default'
+    note.hidden = both()
+    if (!both()) note.textContent = missing()
+    $('kz').hidden = !drawn().some((v) => Object.keys(v.on).length)
+    $('pick').hidden = solo
+    $('solo').hidden = !solo || !place.versions.some((v) => v.id[0] === 'y')
+    for (const id of ['strip', 'cap']) $(id).hidden = one
+    const official = find('official')
+    const what = [
+      official?.date && !find('base') ? `官方版在这间房从 ${official.date} 起没变过。` : '',
+      find('new')?.name === '收录版' ? '收录版是官方版加上这里收的改动。' : '',
+    ].join('')
+    $('what').textContent = what
+    $('what').hidden = !what || solo
+    $('na').textContent = one ? A.name : `甲，${A.short}`
+    $('nb').textContent = `乙，${B.short}`
+    $('two').classList.toggle('one', one)
+    list($('ta'), a, b, m.a, A.numbers, one)
+    list($('tb'), b, a, m.b, B.numbers, false)
+    $('cps').textContent = ''
+    $('hd').textContent = one ? '这间房的按键' : '按键差在哪'
+    $('cp').textContent = `复制${one ? '' : '乙'}整间 ${place.room} 的按键`
+    layout()
+    if (routes) seek(fork() + 14)
+    else draw()
+    el.setAttribute('aria-busy', 'false')
+  }
+  function enter(room: string | undefined, a?: string, b?: string, quiet = false) {
+    place = places.find((p) => p.room === room) || places[0]
+    const has = (id?: string) => (id && find(id) ? id : null)
+    if (quiet && !a && !find('new')) solo = true
+    // The version it was made from, unless only today's can be drawn.
+    const base = find('new') && (find('base')?.route || !find('official')?.route) ? has('base') : null
+    picked = [has(a) || base || 'official', has(b) || has('new') || 'official']
+    const routed = place.versions.filter((v) => v.route)
+    const plain = place.versions.filter((v) => !v.route)
+    const group = (label: string, ways: Way[]) => {
+      const g = document.createElement('optgroup')
+      g.label = label
+      g.append(...ways.map((v) => new Option(v.name, v.id)))
+      return ways.length ? [g] : []
+    }
+    for (const id of ['pa', 'pb'])
+      $(id).replaceChildren(
+        ...(routed.length
+          ? [...group('能看路线', routed), ...group('只有按键', plain)]
+          : plain.map((v) => new Option(v.name, v.id))),
+      )
+    for (const x of $('rms').children)
+      x.setAttribute('aria-pressed', String((x as HTMLElement).dataset.v === place.room))
+    void choose(quiet)
+  }
+
+  /* ---------- controls ---------- */
+  readColours()
+  if (places.length > 1) {
+    $('rms').hidden = false
+    $('rms').replaceChildren(
+      ...places.map((p) => {
+        const b = document.createElement('button')
+        b.dataset.v = b.textContent = p.room
+        return b
+      }),
+    )
+    on($('rms'), 'click', (e) => {
+      const b = (e.target as Element).closest('button')
+      if (b) enter(b.dataset.v, ...picked)
+    })
+  }
+  on($('solo').firstChild!, 'click', () => {
+    solo = false
+    picked[0] = place.versions.find((v) => v.id[0] === 'y')!.id
+    void choose().then(() => $('pa').focus())
+  })
+  for (const [k, id] of ['pa', 'pb'].entries())
+    on($(id), 'change', (e) => {
+      picked[k] = (e.target as HTMLSelectElement).value
+      void choose()
+    })
+  const step = (n: number) => {
+    stop()
+    seek(row + n)
+  }
+  on($('play'), 'click', play)
+  on($('bk'), 'click', () => step(-1))
+  on($('fw'), 'click', () => step(1))
+  on($('jump'), 'click', () => {
+    stop()
+    const from = start()
+    const rows = forks().filter((i) => i >= from - 2)
+    seek(rows.find((i) => i > row) ?? rows[0] ?? from)
+  })
+  /** The next jump or dash of either side, and round again after the last one. */
+  const next = (kind: 'jumps' | 'dashes') => {
+    stop()
+    const rows = drawn()
+      .flatMap((v) => v[kind])
+      .sort((x, y) => x - y)
+    if (rows.length) seek(rows.find((i) => i > row) ?? rows[0])
+  }
+  on($('nj'), 'click', () => next('jumps'))
+  on($('nd'), 'click', () => next('dashes'))
+  const choice = (id: string, now: number, f: (v: number) => void) => {
+    const buttons = [...$(id).children] as HTMLButtonElement[]
+    const mark = (v: number) =>
+      buttons.forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.v! === v)))
+    mark(now)
+    on($(id), 'click', (e) => {
+      const b = (e.target as Element).closest('button')
+      if (!b) return
+      mark(+b.dataset.v!)
+      f(+b.dataset.v!)
+      draw()
+    })
+  }
+  choice('spd', speed, (v) => (speed = v))
+  choice('zm', zoom, (v) => {
+    zoom = v
+    $('k8').hidden = v < 8
+  })
+  const drag = (c: HTMLElement, f: (e: PointerEvent) => void) => {
+    let down = false
+    on(c, 'pointerdown', (e) => {
+      if (!routes) return
+      down = true
+      c.setPointerCapture(e.pointerId)
+      stop()
+      f(e)
+    })
+    on(c, 'pointermove', (e) => {
+      if (down) f(e)
+    })
+    for (const kind of ['pointerup', 'pointercancel'] as const) on(c, kind, () => (down = false))
+  }
+  drag($('map'), (e) => {
+    const r = $('map').getBoundingClientRect()
+    const k = map!.w / r.width
+    const x = map!.x + (e.clientX - r.left) * k
+    const y = map!.y + (e.clientY - r.top) * k
+    const b = drawn().at(-1)!
+    // In a wide room the way across says more about which moment is meant.
+    const weight = map!.h > map!.w ? 1 : 0.3
+    let best = Infinity
+    let at = 0
+    for (let i = 0; i < b.rows; i++) {
+      const far = (b.x[i] - x) ** 2 + (b.y[i] - y) ** 2 * weight
+      if (far < best) {
+        best = far
+        at = i
+      }
+    }
+    seek(at)
+  })
+  drag($('strip'), (e) => {
+    if (!both()) return
+    const r = $('strip').getBoundingClientRect()
+    const n = Math.max(...books().map((b) => b.keys.length))
+    seek(Math.floor(((e.clientX - r.left) / r.width) * n) + LAG)
+  })
+  on(document, 'keydown', (e) => {
+    const { tagName } = e.target as Element
+    if (!routes || !visible || e.ctrlKey || e.metaKey || e.altKey) return
+    if (/^(SELECT|INPUT|TEXTAREA|PRE)$/.test(tagName)) return
+    if (e.key === ' ' && /^(BUTTON|A|SUMMARY)$/.test(tagName)) return
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft')
+      step((e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 10 : 1))
+    else if (e.key === ' ') play()
+    else return
+    e.preventDefault()
+  })
+  on($('cp'), 'click', async () => {
+    const { rows } = books()[1]
+    const lines = rows.map((r) => pad(r.text)).join('\n')
+    const ok = await copy(`#lvl_${place.room.split('#')[0]}\n${lines}\n`)
+    $('cps').textContent = ok ? `已复制 ${rows.length} 行` : '浏览器没让复制，请手动选上面的文字'
+  })
+  const resized = new ResizeObserver(() => {
+    layout()
+    draw()
+  })
+  resized.observe(el)
+  const seen = new IntersectionObserver((q) => (visible = q[q.length - 1].isIntersecting))
+  seen.observe($('work'))
+  on(matchMedia('(prefers-color-scheme:dark)'), 'change', () => {
+    readColours()
+    draw()
+  })
+  enter(o.room, o.a, o.b, true)
+  return {
+    destroy() {
+      turn++
+      stop()
+      off.abort()
+      resized.disconnect()
+      seen.disconnect()
+      m = null
+    },
+  }
+}

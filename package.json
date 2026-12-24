@@ -11,6 +11,7 @@
     "build": "tsc --noEmit && vite build",
     "migrate": "tsx scripts/cli.ts migrate",
     "atelier": "tsx scripts/cli.ts",
+    "next": "tsx scripts/next.ts",
     "test": "tsx --test tests/*.test.ts",
     "e2e": "tsx tests/browser.ts",
     "bench": "tsx tests/bench.ts"

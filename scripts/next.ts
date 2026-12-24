@@ -1,0 +1,178 @@
+// Puts the verified files into the new site's tables, or builds the history of the official repository.
+//
+//   npm run next -- sync <folder>            lists what would change, writes nothing
+//   npm run next -- sync <folder> --write    writes it
+//   npm run next -- history <clone>          reads a clone of the official repository, needed once
+//   npm run next -- account <ref> <region>   makes this computer an account on the public site's database
+//                                            (--new: with a new password)
+//   npm run next -- backup                   copies the public site's old tables here and tries the copy
+//
+// sync goes to the database on this computer unless --online is given.
+// --extra <folder> is where extra.json and official.json are (.local/next by default).
+// --remove also deletes what is no longer in the list.
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import type { Pool } from 'pg'
+import { pool } from '../server/store.js'
+import { CHAPTERS, checkOfficial, gather, officialFile, type Text } from '../server/next-official.js'
+import { Refused, build, type Extra } from './next-build.js'
+import { history } from './next-history.js'
+import { account, keep, online } from './next-online.js'
+import { describe, load, plan, total, write, type Seeds } from './next-sync.js'
+import { local } from './local.js'
+
+const args = process.argv.slice(2)
+const flag = (name: string) => args.includes('--' + name)
+const option = (name: string) => (flag(name) ? args[args.indexOf('--' + name) + 1] : undefined)
+const [command, folder, second] = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--extra')
+const extraAt = resolve(option('extra') ?? '.local/next')
+const say = (s: string) => console.log(s)
+
+/** After a crash the database says for a while that it is starting up. Starting it again here would end
+ *  with stopping it, also for the site that is waiting for it. */
+async function answers(db: Pool) {
+  for (let n = 0; n < 90; n++) {
+    try {
+      await db.query('select 1')
+      return true
+    } catch (e) {
+      if ((e as { code?: string }).code !== '57P03') return false
+    }
+    await new Promise((done) => setTimeout(done, 1000))
+  }
+  return false
+}
+/** Puts the text on the clipboard of Windows, and looks whether it got there. */
+function copied(text: string) {
+  if (process.platform !== 'win32') return false
+  spawnSync('clip', { input: text })
+  const read = spawnSync('powershell', ['-NoProfile', '-Command', 'Get-Clipboard -Raw'], { encoding: 'utf8' })
+  const plain = (s: string) => s.replace(/\r/g, '').trim()
+  return plain(read.stdout ?? '') === plain(text)
+}
+async function database() {
+  if (flag('online')) {
+    const { db, where } = await online(extraAt)
+    return { db, where, close: () => db.end() }
+  }
+  // Use the database `npm run dev` is running, or start it when the site is not running.
+  const secret = '.local/postgres.local'
+  if (existsSync(secret)) {
+    const db = pool(`postgres://postgres:${readFileSync(secret, 'utf8')}@127.0.0.1:55671/postgres`)
+    if (await answers(db)) return { db, where: '这台电脑上的库', close: () => db.end() }
+    await db.end()
+  }
+  const env = await local(55671, true)
+  return { db: env.db.pool, where: '这台电脑上的库', close: () => env.stop() }
+}
+
+/** Official files by commit, from GitHub, kept on disk because a commit never changes. */
+function texts() {
+  const cache = join(extraAt, 'official')
+  const waiting = new Map<string, Promise<Text>>()
+  return (commit: string, path: string) => {
+    const key = commit + '/' + path
+    if (!waiting.has(key))
+      waiting.set(
+        key,
+        gather(path, async (p) => {
+          const at = join(cache, commit, ...p.split('/'))
+          if (existsSync(at)) return readFileSync(at, 'utf8')
+          const text = await officialFile(fetch, commit, p)
+          if (text !== null) {
+            mkdirSync(dirname(at), { recursive: true })
+            writeFileSync(at, text)
+          }
+          return text
+        }).then((text) => {
+          if (!text) throw new Refused(`GitHub 上没有 ${path}（提交 ${commit.slice(0, 7)}）`)
+          return text
+        }),
+      )
+    return waiting.get(key)!
+  }
+}
+
+async function sync() {
+  if (!folder) throw new Refused('要写明清单在哪个文件夹')
+  const extra = JSON.parse(readFileSync(join(extraAt, 'extra.json'), 'utf8')) as Extra
+  extra.kept = extra.kept.map((k) => ({ ...k, file: join(extraAt, k.file) }))
+  const seeds = JSON.parse(readFileSync(join(extraAt, 'official.json'), 'utf8')) as Seeds
+  const { db, where, close } = await database()
+  try {
+    say(`库：${where}`)
+    const have = await load(db)
+    const official = Object.fromEntries(
+      CHAPTERS.map((id) => [id, have.official.get(id) ?? seeds.chapters[id]]),
+    )
+    const known = { entries: [...have.entries.values()], tracks: have.tracks }
+    let last = 0
+    const rows = await build(resolve(folder), extra, official, known, texts(), (s) => {
+      if (Date.now() - last < 5000) return
+      last = Date.now()
+      say('  正在切' + s)
+    })
+    for (const line of rows.notes) say(line)
+    const p = plan(
+      rows,
+      have,
+      CHAPTERS.filter((id) => !have.official.has(id)),
+    )
+    for (const line of describe(p, rows, have)) say(line)
+    const remove = flag('remove')
+    const left = p.entries.gone.length + p.files.gone.length + p.tracks.gone.length + p.maps.gone.length
+    if (left && !remove) say('清单里没有了的先留着。要一起删，加上 --remove')
+    if (!total(p, remove)) say('和库里一样，不用写。')
+    else if (!flag('write')) say('还没有写。看过没问题，在后面加上 --write 再跑一遍。')
+    else {
+      await write(db, p, rows, seeds, remove)
+      say('写好了。')
+    }
+    if (flag('write')) {
+      const changed = await checkOfficial(db)
+      const { checked, error } = (await db.query('select checked,error from atelier_next.state')).rows[0]
+      say(
+        error
+          ? `没查成官方仓库：${error}`
+          : `官方仓库查到 ${checked.toLocaleString('zh-CN')}${changed ? '，有更新' : ''}`,
+      )
+    }
+  } finally {
+    await close()
+  }
+}
+
+try {
+  if (command === 'sync') await sync()
+  else if (command === 'history') {
+    if (!folder) throw new Refused('要写明官方仓库的副本在哪个文件夹')
+    const at = new Date().toISOString()
+    const made = await history(resolve(folder))
+    mkdirSync(extraAt, { recursive: true })
+    writeFileSync(join(extraAt, 'official.json'), JSON.stringify({ at, ...made }))
+    say(`写好了 ${join(extraAt, 'official.json')}，到提交 ${made.head.slice(0, 7)}`)
+  } else if (command === 'account') {
+    const { sql, file, secret } = account(extraAt, folder ?? '', second ?? '', flag('new'))
+    const lines = sql.trimEnd().split('\n')
+    say(
+      copied(sql)
+        ? 'SQL 已经在剪贴板里。打开 Supabase 的 SQL Editor，直接粘贴，点 Run。'
+        : `打开 ${file}，全选，复制，贴进 Supabase 的 SQL Editor，点 Run。`,
+    )
+    say(`贴对了是 ${lines.length} 行，第一行是：${lines[0]}`)
+    say(`只贴这一段。密码在 ${secret} 里，那个文件不要打开，也不要贴到任何地方。`)
+  } else if (command === 'backup') {
+    const { db, where } = await online(extraAt)
+    say(`库：${where}`)
+    await keep(db, '.local/backup', say).finally(() => db.end())
+  } else
+    throw new Refused(
+      '可用的命令：sync <清单文件夹>，history <官方仓库副本>，account <项目编号> <地区>，backup',
+    )
+} catch (e) {
+  if (e instanceof Refused) {
+    console.error('没有写：' + e.message)
+    process.exitCode = 1
+  } else throw e
+}

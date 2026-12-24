@@ -1,0 +1,360 @@
+// Rules shared by the pages, the server and the sync command: reading a .tas file, splitting it into
+// rooms, which version of a chapter is the fastest, and whether a change still applies after the
+// official file has moved on. Nothing here touches a page, a database or the network.
+
+export type Line = [text: string, file: string, line: number]
+/** Files a chapter pulls in with `Read`, by name. */
+export type Reads = Record<string, string[]>
+export type Room = {
+  id: string
+  /** Fingerprint of the keys pressed. Spacing, comments and the order of keys on a line do not count. */
+  h: string
+  /** Frames of input. */
+  n: number
+  runs: [keys: string, frames: number][]
+  /** The lines as written, without the room label and the timing line, */
+  raw: string[]
+  /** and where each of them sits in the flat list. */
+  at: number[]
+  file: string
+  /** The line right after the room label. */
+  line: number
+}
+export type Fingerprint = [room: string, hash: string]
+export type Timing = { time: string; frames: number }
+export type Kind = '文件计时' | '章节计时'
+export type Version = Timing & {
+  src: 'official' | 'atelier'
+  kind: Kind
+  /** Fingerprint of the whole file. */
+  sig: string
+  /** Played from start to finish in the real game, with the time it claims. */
+  real?: boolean
+  failed?: boolean
+  /** The official version ours was built on. */
+  base?: { sig: string }
+}
+/** One update of the official file: which rooms it changed and what it saved (negative is faster). */
+export type Update = { date: string; who: string; commit: string; d: number; rooms: string[] }
+
+export const INP = /^\s*(\d+)\s*(?:,(.*))?$/
+const LABEL = /^\s*#\s*lvl_(.+?)\s*$/i
+export const READ = /^\s*Read\s*,\s*([^,]+?)\s*(?:,\s*([^,]+?)\s*)?(?:,\s*([^,]+?)\s*)?$/i
+export const TIME = /^\s*#?\s*(Midway)?(ChapterTime|FileTime)\s*:\s*([\d:.]+)\s*\((\d+)\)/i
+const REPEAT = /^Repeat[ ,]+(\d+)/i
+const END_REPEAT = /^EndRepeat/i
+
+export const split = (text: string) =>
+  text
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+/** 17 ms a frame, as the game counts it. */
+export function clock(frames: number) {
+  const ms = frames * 17
+  const pad = (n: number, width: number) => String(n).padStart(width, '0')
+  return `${Math.floor(ms / 60000)}:${pad(Math.floor(ms / 1000) % 60, 2)}.${pad(ms % 1000, 3)}`
+}
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+/** The same keys in another order are the same input. An angle belongs to the F before it. */
+export function norm(keys: string) {
+  const p = keys
+    .split(',')
+    .map((k) => k.trim().toUpperCase())
+    .filter(Boolean)
+  const i = p.indexOf('F')
+  if (i < 0) return p.sort(byText).join(',')
+  return [...p.slice(0, i).sort(byText), 'F' + p.slice(i + 1).join('/')].join(',')
+}
+/** Where a `Read` label points: the exact label, else one that starts with it, else a line number. */
+function find(lines: string[], label: string, from = 0) {
+  const want = label.trim().toLowerCase()
+  const at = (i: number) => {
+    const s = lines[i].trim()
+    return s[0] === '#' ? s.slice(1).trim().toLowerCase() : null
+  }
+  for (let i = from; i < lines.length; i++) if (at(i) === want) return i
+  for (let i = from; i < lines.length; i++) if (at(i)?.startsWith(want)) return i
+  return /^\d+$/.test(want) ? +want - 1 : null
+}
+/** The file with every `Read` opened. Each line remembers the file and line it came from. */
+export function flat(lines: string[], reads: Reads = {}, name = '', depth = 0): Line[] {
+  const out: Line[] = []
+  lines.forEach((text, n) => {
+    const m = READ.exec(text)
+    const file = m && m[1] + '.tas'
+    const sub = file && depth < 4 && reads[file]
+    if (file && sub) {
+      const from = m[2] ? find(sub, m[2]) : 0
+      const to = m[3] ? find(sub, m[3], (from || 0) + 1) : sub.length
+      if (from !== null && to !== null) {
+        for (const [t, f, k] of flat(sub.slice(from, to), reads, file, depth + 1))
+          out.push([t, f, f === file ? k + from : k])
+        return
+      }
+    }
+    out.push([text, name, n + 1])
+  })
+  return out
+}
+export function hash(runs: [string, number][]) {
+  let a = 0x811c9dc5
+  let b = 0x01000193
+  for (const c of runs.map(([k, n]) => k + '*' + n).join('|')) {
+    const v = c.codePointAt(0)!
+    a = Math.imul(a ^ v, 0x01000193) >>> 0
+    b = Math.imul((b + v) >>> 0, 0x85ebca6b) >>> 0
+    b = (b ^ (b >>> 13)) >>> 0
+  }
+  return (a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0')).slice(0, 12)
+}
+/** Rooms in the order of their #lvl_ labels. A label seen again gets #2, #3 and so on. */
+export function rooms(lines: Line[]): Room[] {
+  const room = (id: string, file = '', line = 0): Room => ({
+    id,
+    h: '',
+    n: 0,
+    runs: [],
+    raw: [],
+    at: [],
+    file,
+    line,
+  })
+  const out = [room('')]
+  const seen: Record<string, number> = {}
+  const loops: [start: number, left: number][] = []
+  const kept = new Set<number>()
+  for (let i = 0, steps = 0; i < lines.length && steps < 3e5; i++, steps++) {
+    const [text, file, line] = lines[i]
+    const s = text.trim()
+    const label = LABEL.exec(s)?.[1]
+    const last = out[out.length - 1]
+    if (label) {
+      seen[label] = (seen[label] || 0) + 1
+      if (seen[label] > 1 && last.id.split('#')[0] === label && !last.n) {
+        // The same label twice in a row, with nothing pressed in between, is one room.
+        seen[label]--
+        Object.assign(last, { file, line: line + 1, raw: [], at: [] })
+      } else out.push(room(seen[label] === 1 ? label : `${label}#${seen[label]}`, file, line + 1))
+      continue
+    }
+    if (TIME.test(s)) continue
+    if (!kept.has(i)) {
+      kept.add(i)
+      last.raw.push(s)
+      last.at.push(i)
+    }
+    if (!s) continue
+    const repeat = REPEAT.exec(s)
+    if (repeat) loops.push([i, +repeat[1]])
+    else if (END_REPEAT.test(s)) {
+      const loop = loops[loops.length - 1]
+      if (loop && --loop[1] > 0) i = loop[0]
+      else loops.pop()
+    } else if (s[0] !== '#' && !s.startsWith('***')) {
+      const m = INP.exec(s)
+      if (!m) last.runs.push(['!' + s.replace(/\s+/g, '').toUpperCase(), 0])
+      else if (+m[1]) {
+        const keys = norm(m[2] || '')
+        const run = last.runs[last.runs.length - 1]
+        last.n += +m[1]
+        if (run && run[0] === keys) run[1] += +m[1]
+        else last.runs.push([keys, +m[1]])
+      }
+    }
+  }
+  for (const r of out) {
+    while (r.raw.length && !r.raw[r.raw.length - 1]) {
+      r.raw.pop()
+      r.at.pop()
+    }
+    r.h = hash(r.runs)
+  }
+  return out.filter((r) => r.n || r.id)
+}
+/** Every frame of input in order, as the flat line it comes from. Repeat blocks are unrolled. */
+export function frames(lines: Line[]) {
+  const out: number[] = []
+  const loops: [start: number, left: number][] = []
+  for (let i = 0; i < lines.length; i++) {
+    const s = lines[i][0].trim()
+    const input = INP.exec(s)
+    const repeat = REPEAT.exec(s)
+    if (input) for (let n = +input[1]; n > 0; n--) out.push(i)
+    else if (repeat) loops.push([i, +repeat[1]])
+    else if (END_REPEAT.test(s) && loops.length) {
+      const loop = loops[loops.length - 1]
+      if (--loop[1] > 0) i = loop[0]
+      else loops.pop()
+    }
+  }
+  return out
+}
+export function times(lines: string[]) {
+  const out: Partial<Record<Kind, Timing>> = {}
+  for (const l of lines) {
+    const m = TIME.exec(l)
+    if (m && !m[1])
+      out[m[2].toLowerCase() === 'filetime' ? '文件计时' : '章节计时'] = { time: m[3], frames: +m[4] }
+  }
+  return out
+}
+export const fingerprints = (rs: Room[]): Fingerprint[] => rs.map((r) => [r.id, r.h])
+export const signature = (rs: Fingerprint[]) => hash(rs.map(([id, h]) => [id + '=' + h, 0]))
+
+/**
+ * Which version of a chapter is the fastest. Worked out every time, never stored. Only the official
+ * version and our versions that passed in the real game count, only the same kind of timing is
+ * compared, and a tie goes to the official version.
+ */
+export function fastest<V extends Version>(versions: V[]) {
+  const official = versions.find((v) => v.src === 'official')!
+  const ours = versions.filter((v) => v !== official && v.kind === official.kind)
+  const top = ours.filter((v) => v.real).sort((a, b) => a.frames - b.frames)[0]
+  const best = top && top.frames < official.frames ? top : official
+  return {
+    best,
+    official,
+    /** Only replayed on the simulator so far: shown beside the fastest, never as the fastest. */
+    waiting: ours.filter((v) => !v.real && !v.failed && v.frames < best.frames),
+    /** The official file has changed and ours was built on the one before. */
+    behind: best !== official && best.base?.sig !== official.sig,
+    /** The official version caught up. */
+    beaten: best === official ? ours.filter((v) => v.real) : [],
+  }
+}
+export type GameCheck = 'yes' | 'no' | 'not'
+/** Result in the real game: `not` means nobody has run it yet, or the run could not be judged. */
+export function gameCheck(
+  tested: { sig: string; failed?: boolean; note?: string | null },
+  v: Version,
+): GameCheck {
+  if (v.src !== 'official') return v.failed ? 'no' : v.real ? 'yes' : 'not'
+  if (v.sig !== tested.sig) return 'not'
+  return tested.failed ? 'no' : tested.note ? 'not' : 'yes'
+}
+/** `fast`: ours is faster. `lead`: only leads, or changes still waiting for the real game. */
+export function chapterState(versions: Version[], entries: { status: string }[]) {
+  const f = fastest(versions)
+  if (f.best !== f.official) return 'fast'
+  return entries.some((e) => e.status !== 'verified') ? 'lead' : 'none'
+}
+
+/**
+ * Does a change still fit the official file? `before` and `after` are its rooms with the old and the
+ * new keys, `now` the rooms of the official file today, `updates` what the official file did since.
+ */
+export function mark(
+  change: { frames: number; before: Fingerprint[]; after?: Fingerprint[] },
+  now: Fingerprint[],
+  updates: Update[],
+): null | { kind: 'has'; same: boolean; update: Update | null } | { kind: 'moved'; update: Update | null } {
+  const current = new Map(now)
+  const mine = (room: string) => change.before.some(([r]) => r === room)
+  const hits = (u: Update) => u.rooms.some(mine)
+  if (change.before.every(([r, h]) => current.get(r) === h)) return null
+  const last = [...updates].reverse().find(hits) || null
+  if (change.after?.every(([r, h]) => current.get(r) === h)) return { kind: 'has', same: true, update: last }
+  // An update that touched only these rooms and saved at least as much is the same find.
+  const own = updates.find((u) => hits(u) && -u.d >= change.frames && u.rooms.every(mine))
+  return own ? { kind: 'has', same: false, update: own } : { kind: 'moved', update: last }
+}
+
+/** Every official version of a chapter: `h` lists each way a room was ever played, `v` points into it. */
+export type History = {
+  h: string[]
+  v: [
+    date: string,
+    who: string,
+    frames: number | null,
+    commit: string,
+    path: string,
+    rooms: number[],
+    text: string,
+  ][]
+}
+export const roomOf = (key: string): Fingerprint => {
+  const at = key.lastIndexOf('|')
+  return [key.slice(0, at), key.slice(at + 1)]
+}
+
+/** Which chapter a file belongs to, by its room labels and by rooms it shares with the official file. */
+export function whichChapter(rs: Room[], chapters: { id: string; rooms: Fingerprint[] }[], name = '') {
+  const ids = rs.filter((r) => r.id).map((r) => r.id.toLowerCase())
+  const have = new Set(rs.map((r) => r.id + '|' + r.h))
+  const hint = name.replace(/\.tas$/i, '').toUpperCase()
+  const scores = chapters.map((c) => {
+    const all = new Set(c.rooms.map(([id]) => id.toLowerCase()).filter(Boolean))
+    return {
+      id: c.id,
+      same: c.rooms.filter(([id, h]) => id && have.has(id + '|' + h)).length,
+      near: ids.filter((i) => all.has(i)).length / Math.max(ids.length, all.size, 1),
+    }
+  })
+  scores.sort((a, b) => b.same - a.same || b.near - a.near || +(b.id === hint) - +(a.id === hint))
+  return scores[0] && (scores[0].same >= 2 || scores[0].near >= 0.6) ? scores[0].id : null
+}
+/** The official version a file was most likely made from: the latest one it shares most rooms with. */
+export function whichBase(rs: Room[], history: History) {
+  const index = new Map(history.h.map((k, i) => [k, i]))
+  const have = new Set(rs.map((r) => index.get(r.id + '|' + r.h)).filter((i) => i !== undefined))
+  let best: { shared: number; version: History['v'][number] } | null = null
+  for (const version of history.v) {
+    const shared = version[5].filter((k) => have.has(k)).length
+    if (!best || shared >= best.shared) best = { shared, version }
+  }
+  if (!best || best.shared < Math.max(1, best.version[5].length * 0.5)) return null
+  const [date, who, count, commit, , list] = best.version
+  return {
+    date: date.slice(0, 10),
+    who,
+    frames: count,
+    commit,
+    rooms: new Map(list.map((k) => roomOf(history.h[k]))),
+  }
+}
+/** Commands no official file uses. Some commands make the game run code, so none of these is accepted. */
+export function strange(lines: string[], known: string[]) {
+  const ok = new Set(known)
+  const out: [line: number, text: string][] = []
+  lines.forEach((l, i) => {
+    const t = l.trim()
+    if (!t || t[0] === '#' || t.startsWith('***') || INP.test(t) || TIME.test(t)) return
+    if (!ok.has(command(t))) out.push([i + 1, t])
+  })
+  return out
+}
+export const command = (line: string) =>
+  line
+    .trim()
+    .split(/[\s,:]+/)[0]
+    .toLowerCase()
+/** Compares a file with the official version of its chapter. */
+export function check(
+  text: string,
+  official: { rooms: Room[]; kind: Kind; frames: number },
+  history: History,
+  reads: Reads,
+) {
+  const lines = split(text)
+  const rs = rooms(flat(lines, reads))
+  const time = times(lines)[official.kind] || null
+  const base = whichBase(rs, history)
+  const now = new Map(official.rooms.map((r) => [r.id, r.h]))
+  const was = base ? base.rooms : now
+  const mine = new Set(rs.map((r) => r.id))
+  const changed = rs.filter((r) => now.has(r.id) && now.get(r.id) !== r.h)
+  const yours = changed.filter((r) => was.get(r.id) !== r.h)
+  return {
+    rooms: rs,
+    time,
+    base,
+    /** Made from today's official version. */
+    current: yours.length === changed.length && yours.every((r) => was.get(r.id) === now.get(r.id)),
+    yours,
+    /** Rooms the official version changed after the one this file was made from. */
+    moved: official.rooms.filter((r) => was.has(r.id) && was.get(r.id) !== r.h).map((r) => r.id),
+    lost: official.rooms.filter((r) => r.id && !mine.has(r.id)).map((r) => r.id),
+    saved: time ? official.frames - time.frames : null,
+  }
+}

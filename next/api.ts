@@ -1,0 +1,217 @@
+// What /api/next answers, and how the pages ask for it. The server uses the same types.
+import type { Fingerprint, History, Kind, Reads, Timing } from './core.js'
+
+export type Status = 'verified' | 'unverified' | 'lead'
+/** What the official file did to the rooms of an entry since the entry was made. */
+export type Standing =
+  | { state: 'unchanged' }
+  | {
+      state: 'already_has_it' | 'base_changed'
+      /** The official version now presses the same keys. */
+      same_inputs: boolean
+      commit?: string
+      date?: string
+      by?: string
+      /** What that update saved. */
+      frames: number | null
+    }
+/** An entry as lists show it. */
+export type Head = {
+  id: string
+  chapter: string
+  rooms: string[]
+  part?: string
+  frames: number
+  status: Status
+  how: string
+  by: string[]
+  date: string
+  /** true: works without any other change. null: never tried on its own. Missing for a lead. */
+  alone?: boolean | null
+  with?: string[]
+  gap?: string
+  gap_size?: number
+  official: Standing
+  base: Timing & {
+    file: string
+    commit: string
+    date: string
+    by: string
+    timing: Kind
+    /** Still the official version of the chapter today. */
+    current: boolean
+    url: string
+  }
+  /** Whether the chapter has any route to draw. */
+  route: boolean
+  json: string
+}
+/** One way a room was played. */
+export type Way = {
+  id: string
+  name: string
+  short: string
+  source: 'official' | 'atelier'
+  /** Address of its text: a commit of the official repository, or the start of a SHA-256 here. */
+  text: string
+  hash: string
+  /** Where the room is in the file the page talks about, when that is not the file above. */
+  lines?: [file: string, first: number, length: number]
+  commit?: string
+  date?: string
+  by?: string
+  /** Address of its route in this room, when there is one. */
+  route?: string
+}
+export type RoomWays = {
+  room: string
+  /** On which of our lines the change starts. */
+  start: number
+  /** Other changes in the same room. */
+  others: string[]
+  map?: string
+  /** No version has a route in this room. */
+  never: boolean
+  versions: Way[]
+}
+export type Page = Head & {
+  detail?: string
+  /** The numbered flag it is near, in the rooms of the summit that have several. */
+  flag?: string
+  compare: RoomWays[]
+  /** For a lead. */
+  tried?: string[]
+  sure?: string
+  official_lines?: { room: string; file: string; from: number; to: number }[]
+  /** For a change. */
+  alone_note?: string
+  checked_with?: string[]
+  checks?: { simulator: string; game: string }
+  changes?: {
+    room: string
+    file: string
+    from: number
+    to: number
+    old: string[]
+    new: string[]
+    fits_official_now: boolean
+  }[]
+  download?: Timing & {
+    url: string
+    name: string
+    includes: string[]
+    replayed: 'game' | 'simulator' | null
+    needs: string[]
+  }
+  apply?: string
+}
+
+type Run = Timing & { timing: Kind; date: string; by: string }
+/** A chapter file of ours. */
+export type OurFile = Run & { file: string; needs: string[]; made_on: { commit: string; date: string } }
+export type OfficialFile = Run & { commit: string; updated: string; url: string; history: string }
+export type ChapterView = {
+  state: 'faster_than_official' | 'leads_only' | 'nothing_yet'
+  faster_by: number
+  fastest: (({ from: 'atelier' } & OurFile) | ({ from: 'official' } & OfficialFile)) & {
+    /** Played from start to finish in the real game, with the time it claims. */
+    game_check: 'pass' | 'fail' | 'unknown'
+    checked: string | null
+    note: string | null
+  }
+  official: OfficialFile
+  /** The official file changed after ours was made. */
+  behind: boolean
+  /** Faster still, but nobody has played it in the real game. Not counted. */
+  waiting: OurFile[]
+  /** Ours, once the official version caught up with it. */
+  overtaken: OurFile[]
+}
+export type Index = {
+  about: string
+  rev: number
+  official_repo: string
+  official_checked: string
+  official_commit: string
+  maybe_outdated: boolean
+  chapters: Record<string, ChapterView>
+  count: number
+  entries: Head[]
+}
+export type ChapterPage = ChapterView & {
+  id: string
+  updates: { date: string; who: string; commit: string; d: number; rooms: string[] }[]
+  steps: { date: string; by: string; frames: number; change: number; commit: string }[]
+  /** null: the official version of today has no route yet. */
+  rooms_without_route: string[] | null
+}
+export type HistoryPage = {
+  id: string
+  now: { commit: string; date: string; kind: Kind; frames: number; time: string }
+  history: History
+  /** Commands the official files use. */
+  commands: string[]
+  /** Rooms as our file plays them. */
+  ours: Fingerprint[]
+  entries: { id: string; before: Fingerprint[]; after: Fingerprint[] }[]
+}
+export type TextPage = { path: string; lines: string[]; reads: Reads }
+
+/** A room as the comparer draws it. Shapes are [width, height, x, y] or ['圆', radius, radius, x, y]. */
+export type Shape = (string | number)[]
+export type Entity = { t: string; id: string; x: number; y: number; k: string; d?: string; b: Shape[] }
+export type RoomMap = {
+  name: string
+  x: number
+  y: number
+  w: number
+  h: number
+  /** Eight pixels a character, # is a wall. */
+  solids: string[]
+  ents: Entity[]
+}
+type Runs = [row: number, value: unknown][]
+/** One visit to a room, frame by frame. */
+export type Piece = {
+  timer: number
+  t: string
+  px: number[]
+  py: number[]
+  sx: number[]
+  sy: number[]
+  vx: number[]
+  vy: number[]
+  x0: [number, number]
+  st: [frames: number, state: string][]
+  d: string
+  g: string
+  f: string
+  bx: string
+  boxes: number[][]
+  pn: Record<string, string | Runs> & { jk: [row: number, kind: string][] }
+  mv: Record<string, [row: number, x: number, y: number][]>
+  on: Record<string, [row: number, awake: number][]>
+  gone: Record<string, number>
+  runs: [frames: number, line: number][]
+}
+
+const seen = new Map<string, Promise<unknown>>()
+/** Each address is asked for once. A failed answer is forgotten, so a retry asks again. */
+export function get<T>(path: string): Promise<T> {
+  let answer = seen.get(path) as Promise<T> | undefined
+  if (!answer) {
+    answer = fetch('/api/next/' + path).then((r) => {
+      if (!r.ok) throw Error(String(r.status))
+      return r.json() as Promise<T>
+    })
+    answer.catch(() => seen.delete(path))
+    seen.set(path, answer)
+  }
+  return answer
+}
+/** Asks the site to look at the official repository, if the last look is an hour old. */
+export async function look() {
+  const r = await fetch('/api/next/check', { method: 'POST' })
+  if (!r.ok) throw Error(String(r.status))
+  return (await r.json()) as { changed: boolean; rev: number; checked: string }
+}
