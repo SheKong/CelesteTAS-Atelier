@@ -11,6 +11,7 @@ import {
   command,
   fingerprints,
   flat,
+  inFile,
   rooms,
   signature,
   split,
@@ -96,8 +97,10 @@ function must(ok: unknown, message: string): asserts ok {
 }
 
 const unsplit = (lines: string[]) => lines.join('\n')
+/** Some rooms carry the visit in their name, `r-01 (0)`. Other words behind it say where in the room. */
+const ROOM = /[\w-]+(?: \([\d.]+\))?/g
 const names = (label: string, known: Set<string>) =>
-  [...new Set(label.split(/[^\w-]+/).filter((w) => known.has(w)))].sort()
+  [...new Set(label.match(ROOM)?.filter((w) => known.has(w)))].sort()
 /** `r-01 前一处` is the first of two changes in r-01. */
 const partOf = (label: string) => /\s(\S*处)$/.exec(label)?.[1]
 const gzip = (o: unknown) => gzipSync(JSON.stringify(o), { level: 9 })
@@ -149,7 +152,8 @@ function sentences(folder: string) {
     const m = /^-(\d+)f \[(.+?)(?:，(.+?))?\]: (.+)$/.exec(line)
     if (!m) continue
     const [, frames, where, flag, how] = m
-    out.push({ chapter, frames: +frames, rooms: where.split('、').sort(), flag, how: inOurWords(how) })
+    const rooms = where.split('、').map((r) => r.match(ROOM)?.[0] ?? r)
+    out.push({ chapter, frames: +frames, rooms: rooms.sort(), flag, how: inOurWords(how) })
   }
   return { name, lines: out }
 }
@@ -321,7 +325,11 @@ export async function build(
       const parts = m.c.单处文件
         ? m.c.单处文件.replace(/^.*\//, '').replace(/_\d+f\.tas$/, '')
         : [id, m.s.rooms[0], ...m.s.rooms.slice(1).slice(-1)].join('_')
-      return (nth ? [id, m.s.rooms[0], nth].join('_') : parts).toLowerCase().replaceAll('_', '-')
+      const name = nth ? [id, m.s.rooms[0], nth].join('_') : parts
+      return name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/-$/, '')
     }
     const ids = sameAs(
       made.map((m) => ({ rooms: m.s.rooms, part: partOf(m.c.房间), frames: m.c.帧, after: m.s.after })),
@@ -371,7 +379,11 @@ export async function build(
         ? keep(id, x.我们.文件名, body)
         : single
           ? keep(id, single.replace(/^.*\//, ''), read(single))
-          : keep(id, `${id}_${parts.join('_')}_${frames}f.tas`, Buffer.from(unsplit(replayed?.single ?? put)))
+          : keep(
+              id,
+              `${id}_${parts.map(inFile).join('_')}_${frames}f.tas`,
+              Buffer.from(unsplit(replayed?.single ?? put)),
+            )
       const n2 = m.s.rooms.length
       return {
         id: id2,
@@ -473,7 +485,7 @@ export async function build(
   }
   for (const x of list.章)
     for (const c of x.改动.filter((c) => c.状态 !== '在用')) {
-      const [room] = names(c.房间, new Set(c.房间.split(/[^\w-]+/)))
+      const [room] = c.房间.match(ROOM) ?? ['']
       const have = [...entries, ...before.entries].some((e) => e.chapter === x.章 && e.rooms.includes(room))
       must(
         have,

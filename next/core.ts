@@ -38,6 +38,8 @@ export type Version = Timing & {
 export type Update = { date: string; who: string; commit: string; d: number; rooms: string[] }
 
 export const INP = /^\s*(\d+)\s*(?:,(.*))?$/
+/** A room in the name of a file: `c-00 (0)` is written c-00-0. */
+export const inFile = (room: string) => room.replace(/[^\w-]+/g, '-').replace(/-$/, '')
 export const LABEL = /^\s*#\s*lvl_(.*\S)\s*$/i
 export const TIME = /^\s*#?\s*(Midway)?(ChapterTime|FileTime)\s*:\s*([\d:.]+)\s*\((\d+)\)/i
 const REPEAT = /^Repeat[ ,]+(\d+)/i

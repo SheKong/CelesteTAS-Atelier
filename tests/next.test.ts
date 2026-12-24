@@ -14,7 +14,7 @@ import { local, migrate } from '../scripts/local.js'
 import { hash } from '../server/core.js'
 import { makeApp } from '../server/http.js'
 import { CHAPTERS, checkOfficial } from '../server/next-official.js'
-import { EXTRA, ROOMS, at, change, folder, world, type Mine } from './next-world.js'
+import { EXTRA, ROOMS, at, change, folder, timed, world, type Mine } from './next-world.js'
 
 const eq: (a: unknown, b: unknown, why?: string) => void = assert.deepEqual
 const A = 'Player A with Model X'
@@ -180,7 +180,11 @@ test('the new site: sync, pages and the official repository', async (t) => {
       { room: 'r-02 后一处', frames: 1, single: 'single/2B_r-02_1f.tas', text: change(two, [late], 1) },
     ]
     const other = mkdtempSync(join(tmpdir(), 'atelier-next-'))
-    const say = ['-2f 2B 0:01.000(1) -> 0:01.000(1)', '-1f [r-02，9 旗]: 先', '-1f [r-02]: 后，再往后照搬']
+    const say = [
+      '-2f 2B 0:01.000(1) -> 0:01.000(1)',
+      '-1f [r-02，9 旗]: 先',
+      '-1f [r-02 末尾]: 后，再往后照搬',
+    ]
     await folder(other, repo, [{ chapter: '2B', text: change(two, [early, late], 2), changes: both }], say)
     // An older file with more in it stays where it was.
     const old = join(other, '旧_9处_各章优化说明汇总.txt')
@@ -201,6 +205,37 @@ test('the new site: sync, pages and the official repository', async (t) => {
     assert.match(
       (await build(other, EXTRA, seeds.chapters, none, repo.textAt)).notes[1],
       /没用上：2B r-01 -7f/,
+    )
+  })
+
+  await t.test('a room that is visited twice has the visit in its name', async () => {
+    const again = world()
+    const visits = ROOMS['9'].map(([r, l], i): [string, string[]] => [['c-00 (0)', 'c-00 (1)', r][i], l])
+    again.commit('Twice in one room', { '9.tas': timed(visits) }, at(3))
+    const nine = again.at(again.head, '9.tas')!
+    const [inA, inB] = visits.map(([, [l]]): [string, string[]] => [l, shorter(l, 1)])
+    const single = 'single/9_c-00_0_1f.tas'
+    const changes = [
+      { room: 'c-00 (0) 末尾', frames: 1, single, text: change(nine, [inA], 1) },
+      { room: 'c-00 (1)', frames: 1 }, // the rest of the chapter file is this one
+    ]
+    const dir = mkdtempSync(join(tmpdir(), 'atelier-next-'))
+    const say = [
+      '-2f 9 0:01.000(1) -> 0:01.000(1)',
+      '-1f [c-00 (0) 末尾]: 第一次进来',
+      '-1f [c-00 (1)]: 第二次',
+    ]
+    await folder(dir, again, [{ chapter: '9', text: change(nine, [inA, inB], 2), changes }], say)
+    const texts = { '9-c-00-1': { how: '第二次进来' } }
+    const { chapters } = await again.record()
+    const none = { entries: [], tracks: new Map<string, string>() }
+    const { entries } = await build(dir, { ...EXTRA, texts }, chapters, none, again.textAt)
+    eq(
+      entries.map((e) => [e.id, e.rooms, e.how, e.download!.name]),
+      [
+        ['9-c-00-0', ['c-00 (0)'], '第一次进来', '9_c-00_0_1f.tas'],
+        ['9-c-00-1', ['c-00 (1)'], '第二次进来', '9_c-00-1_1f.tas'],
+      ],
     )
   })
 

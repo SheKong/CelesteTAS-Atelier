@@ -101,7 +101,7 @@ const filler = (seed: string, start: number) =>
     return `${start + i},${['R', 'L', 'R,U', 'R,J', 'L,X', 'R,K,G'][n % 6]}`
   })
 const total = (text: string) => frames(split(text).map((l, i) => [l, '', i + 1])).length
-const timed = (parts: [string, string[]][], kind?: string) => tas(parts, total(tas(parts, 0)), kind)
+export const timed = (parts: [string, string[]][], kind?: string) => tas(parts, total(tas(parts, 0)), kind)
 export const at = (day: number) => `2030-01-0${day}T12:00:00Z`
 
 export const ROOMS: Record<string, [string, string[]][]> = Object.fromEntries(
