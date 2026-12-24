@@ -15,11 +15,17 @@
 //   npm run next -- waiting <empty folder>   copies the files that still have to run in the real game there
 //   npm run next -- played <id>...           notes down that they ran from start to finish
 //   npm run next -- failed <id> "<reason>"   takes one that did not off the list, back to who sent it
+//   npm run next -- sim                      says how the switch of the simulator is set and what is there
+//   npm run next -- sim refer <clone>        makes what files are held against, with the simulator here
+//   npm run next -- sim judge <clone> <file or folder>...
+//                                            tries files with the simulator here
+//   npm run next -- sim put                  puts all of it into its private tables
+//   npm run next -- sim off|probe [version]  sets the switch
 //
 // sync, restore and those after it go to the database on this computer unless --online is given, and
 // change it only with --write.
 // --extra <folder> is where extra.json and official.json are (.local/next by default).
-// --remove also deletes what is no longer in the list.
+// --remove also deletes what is no longer in the list, with sim put the versions nobody uses.
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -31,6 +37,7 @@ import { Refused, build, type Extra } from './next-build.js'
 import { MODES, NOT_YET, desk, failed, played, turn, waiting } from './next-desk.js'
 import { history } from './next-history.js'
 import { account, byUrl, fill, keep, online, putBack } from './next-online.js'
+import * as sim from './next-sim.js'
 import { describe, load, plan, total, write, type Seeds } from './next-sync.js'
 import { PORT, local } from './local.js'
 
@@ -232,10 +239,32 @@ try {
   } else if (command === 'failed') {
     if (given.length !== 2) throw new Refused('要写明编号和原因，原因放在一对引号里')
     await on((db) => failed(db, folder, second, flag('write')))
+  } else if (command === 'sim') {
+    const [what, ...rest] = given
+    if (!what) await on(sim.status)
+    else if (what === 'off' || what === 'probe') await on((db) => sim.turn(db, what, rest[0], flag('write')))
+    else if (what === 'put') {
+      const c = sim.config(extraAt)
+      await on((db) => sim.put(db, extraAt, c, { write: flag('write'), remove: flag('remove') }, say))
+    } else if (what === 'refer' || what === 'judge') {
+      const [at, ...files] = rest
+      if (!at) throw new Refused('要写明官方仓库的副本在哪个文件夹')
+      const c = sim.config(extraAt)
+      const official = sim.clone(resolve(at), c.commit)
+      const lines =
+        what === 'refer'
+          ? await sim.references(extraAt, c, official, sim.docker(c))
+          : await sim.trial(extraAt, c, official, files, sim.docker(c))
+      for (const line of lines) say(line)
+    } else
+      throw new Refused(
+        'sim 后面可以写：refer <官方仓库副本>，judge <官方仓库副本> <文件>…，put，off，probe [版本]',
+      )
   } else
     throw new Refused(
       '可用的命令：sync <清单文件夹>，history <官方仓库副本>，account <项目编号> <地区>，backup，' +
-        'restore <备份文件夹>，desk [off|paused|open]，waiting <空文件夹>，played <编号>…，failed <编号> "<原因>"',
+        'restore <备份文件夹>，desk [off|paused|open]，waiting <空文件夹>，played <编号>…，failed <编号> "<原因>"，' +
+        'sim [refer|judge|put|off|probe]',
     )
 } catch (e) {
   if (e instanceof Refused) {
