@@ -6,14 +6,14 @@
 
 ## 代码在哪
 
-| 路径                                    | 职责                                                                                         |
-| --------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `next/`                                 | 页面。`app.ts` 是各页，`compare.ts` 画两条路线，`core.ts` 是页面、服务端和同步命令共用的规则 |
-| `server/next.ts`、`server/next-view.ts` | 只读接口 `/api/next/`，只按需查新表，不经过 `server/store.ts`                                |
-| `server/next-official.ts`               | 官方仓库的历史，以及每小时最多一次的检查                                                     |
-| `scripts/next.ts`                       | 同步命令。`next-build.ts` 算出每一行，`next-sync.ts` 和库里比、写进去                        |
-| `scripts/next-online.ts`                | 线上库的账号和备份                                                                           |
-| `migrations/002-next.sql`               | 新表，在 `atelier_next` 里，可以重复执行                                                     |
+| 路径                                    | 职责                                                                                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `next/`                                 | 页面。`app.ts` 是各页，`compare.ts` 画两条路线，`lead.ts` 算谁早几帧，`core.ts` 是页面、服务端和同步命令共用的规则，`art/` 是顶上的山 |
+| `server/next.ts`、`server/next-view.ts` | 只读接口 `/api/next/`，只按需查新表，不经过 `server/store.ts`                                                                         |
+| `server/next-official.ts`               | 官方仓库的历史，以及每小时最多一次的检查                                                                                              |
+| `scripts/next.ts`                       | 同步命令。`next-build.ts` 算出每一行，`next-sync.ts` 和库里比、写进去                                                                 |
+| `scripts/next-online.ts`                | 线上库的账号和备份                                                                                                                    |
+| `migrations/002-next.sql`               | 新表，在 `atelier_next` 里，可以重复执行                                                                                              |
 
 官方的 `.tas` 不存进库，只存提交号、日期、作者、帧数和每间房按键的指纹。页面要看原文时，服务端按提交号从 GitHub 现取。
 

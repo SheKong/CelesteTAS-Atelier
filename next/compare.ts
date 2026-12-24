@@ -4,6 +4,7 @@ import { get, type Entity, type Piece, type RoomMap, type RoomWays, type TextPag
 import { flat, rooms, type Line } from './core.js'
 import { entity } from './entities.js'
 import { copy, fromText, list, match, pad, type Book, type Match } from './keys.js'
+import { ahead, moments } from './lead.js'
 import { LAG, PANEL, last, unpack, type Route } from './route.js'
 
 /** A room to compare. A file that was just dropped in brings its own lines and has no route. */
@@ -52,7 +53,7 @@ const HTML = `
 </div>
 <section class="panel" aria-label="状态面板"><table><colgroup><col><col><col></colgroup>
 <thead><tr><th></th><th>甲</th><th>乙</th></tr></thead><tbody id="pn"></tbody></table>
-<p class="sub">项目和算法照 Celeste Studio 的面板（CelesteTAS 3.47.1），数字是还剩几帧，不显示就是没有。一步是游戏里的一帧，冻结帧也走；早几帧按章节计时比，冻结的时候计时不走。</p></section>
+<p class="sub">项目和算法照 Celeste Studio 的面板（CelesteTAS 3.47.1），数字是还剩几帧，不显示就是没有。一步是游戏里的一帧，冻结帧也走。甲乙按章节计时同步：一边冻结时计时不走，另一边停着等。早几帧，是乙现在的位置，甲还要几帧才到。</p></section>
 </div>
 <div id="keys" hidden>
 <h2 id="hd">按键差在哪</h2>
@@ -133,7 +134,11 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
   let routes: [a: Route | null, b: Route | null] | null = null
   let m: Match | null = null
   let near: [a: boolean[], b: boolean[]] = [[], []]
-  let row = 0
+  /** What there is to step through: the row of each route, both at the same time. */
+  let steps: [a: number, b: number][] = [[0, 0]]
+  let now = 0
+  /** How many frames earlier the second one is where it is, for every value of the timer. */
+  let early: (number | null)[] = []
   let playing = false
   let speed = 0.25
   let zoom = 2
@@ -146,7 +151,12 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
   const both = () => !!(routes?.[0] && routes[1])
   const drawn = (): Route[] => (routes ?? []).flatMap((v) => (v ? [v] : []))
   const books = (): [Book, Book] => (both() ? [routes![0]!.keys, routes![1]!.keys] : [A.book, B.book])
-  const end = () => Math.max(1, ...drawn().map((v) => v.rows)) - 1
+  const end = () => steps.length - 1
+  /** The step that first shows a row of one of them. */
+  const stepOf = (side: number, row: number) => {
+    const at = steps.findIndex((rows) => rows[side] >= row)
+    return at < 0 ? end() : at
+  }
 
   /* ---------- canvas. s: device points per game pixel. d: the screen's own scale ---------- */
   function fit(c: HTMLCanvasElement, ratio: number): [g: Context, w: number, h: number, d: number] {
@@ -544,7 +554,7 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
     if (!m || !el.isConnected) return
     if (!routes || !map) return strip([0, 0])
     if (!canvas('stage').clientWidth) return
-    const rows = routes.map((v) => (v ? Math.min(row, v.rows - 1) : 0)) as [number, number]
+    const rows = routes.map((v, k) => (v ? steps[now][k] : 0)) as [number, number]
     const two = picked[0] !== picked[1] && both()
     const people = routes
       .flatMap((v, k): Person[] =>
@@ -654,10 +664,12 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
     g.arc(v.x[r], v.y[r], (3.5 * d) / s, 0, 7)
     g.fill()
   }
-  /** Which frame this is, and how far ahead the second one is by the chapter timer. */
-  function words([, rb]: [number, number], two: boolean) {
+  /** Which frame this is, and how far ahead the second one is. */
+  function words(rows: [number, number], two: boolean) {
     const box = $('lead')
-    box.textContent = `进房第 ${row} 帧`
+    const people = routes!.flatMap((v, k) => (v ? [{ v, r: rows[k] }] : []))
+    const frozen = people.some(({ v, r }) => r && v.timed[r] === v.timed[r - 1])
+    box.textContent = `进房第 ${Math.max(...people.map(({ v, r }) => v.timed[r]))} 帧${frozen ? '，冻结中' : ''}`
     if (!two) return
     const [a, b] = drawn()
     const add = (text: string, bold = false) => {
@@ -665,16 +677,13 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
       e.textContent = '，' + text
       box.append(e)
     }
-    if (row >= Math.min(a.rows, b.rows) - 1) {
-      const ahead = a.timer - b.timer
-      add(ahead ? `乙出房${ahead > 0 ? '早' : '晚'} ${Math.abs(ahead)} 帧` : '两边计时相同', true)
-      return
+    if (people.some(({ v, r }) => r === v.rows - 1)) {
+      const lead = a.timer - b.timer
+      return add(lead ? `乙出房${lead > 0 ? '早' : '晚'} ${Math.abs(lead)} 帧` : '两边计时相同', true)
     }
-    const j = rb - LAG
-    const i = j < 0 ? 0 : m!.b[j]
-    if (i < 0) return add('两边走法不同')
-    const ahead = j < 0 ? 0 : a.timed[Math.min(i + LAG, a.rows - 1)] - b.timed[rb]
-    if (ahead) add(`乙已经${ahead > 0 ? '早' : '晚'} ${Math.abs(ahead)} 帧`, true)
+    const lead = early[b.timed[rows[1]]]
+    if (lead === null) add('两边走法不同')
+    else if (lead) add(`乙已经${lead > 0 ? '早' : '晚'} ${Math.abs(lead)} 帧`, true)
     else add('到这里一样快')
   }
 
@@ -686,13 +695,13 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
     if (!both()) return 0
     const from = start()
     const i = near[1].indexOf(false, from)
-    return i < 0 ? from : i
+    return stepOf(1, i < 0 ? from : i)
   }
-  const seek = (r: number) => {
-    row = Math.max(0, Math.min(end(), Math.round(r)))
+  const seek = (step: number) => {
+    now = Math.max(0, Math.min(end(), Math.round(step)))
     draw()
   }
-  /** Rows where the keys begin to differ. Frames only the first one has count at the place they were. */
+  /** Where the keys begin to differ. Frames only the first one has count at the place they were. */
   function forks() {
     const rows: number[] = []
     m!.b.forEach((v, i) => {
@@ -704,21 +713,23 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
       else rows.push(j + 1 + LAG)
     })
     rows.sort((x, y) => x - y)
-    return rows.filter((r, i) => !i || r - rows[i - 1] > 40)
+    return rows
+      .filter((r, i) => r >= start() - 2 && (!i || r - rows[i - 1] > 40))
+      .map((row) => stepOf(1, row))
   }
   let before = 0
   let owed = 0
-  function tick(now: number) {
+  function tick(time: number) {
     if (!playing) return
-    owed += Math.min(100, now - before) * 0.06 * speed
-    before = now
+    owed += Math.min(100, time - before) * 0.06 * speed
+    before = time
     if (owed >= 1) {
       const n = Math.floor(owed)
       owed -= n
-      if (row + n >= end()) {
+      if (now + n >= end()) {
         stop()
         seek(end())
-      } else seek(row + n)
+      } else seek(now + n)
     }
     if (playing) requestAnimationFrame(tick)
   }
@@ -728,7 +739,7 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
   }
   function play() {
     if (playing) return stop()
-    if (row >= end()) seek((forks().find((i) => i >= start() - 2) ?? fork()) - 6)
+    if (now >= end()) seek((forks()[0] ?? fork()) - 6)
     playing = true
     owed = 0
     before = performance.now()
@@ -737,28 +748,33 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
   }
 
   /* ---------- choosing ---------- */
-  /** The overview of a tall room stands beside the picture, any other lies below it. */
+  /** The overview of a tall room stands beside the picture. Any other lies below it, a narrow one next to the buttons. */
   function layout() {
     if (!routes || !map) return
     const k = map.h / map.w
-    const beside = k >= 1.5
     const small = canvas('map')
     const phone = innerWidth < 700
+    // On a computer the readouts stand beside all this, which leaves room for a taller picture.
+    const computer = innerWidth >= 1000
+    const beside = k >= (computer ? 2 : 1.5)
     $('scr').classList.toggle('side', beside)
     if (beside) $('scr').append(small)
     else $('more').prepend(small)
+    const full = Math.max(1, $(beside ? 'scr' : 'more').clientWidth)
     if (beside) {
-      const full = $('scr').clientWidth
-      const tall = ((full * 9) / 16) * 0.92
-      small.style.width = Math.max(phone ? 44 : 56, Math.min(full * 0.22, tall / k)) + 'px'
+      const tall = computer ? Math.min(480, full * 0.7) : ((full * 9) / 16) * 0.92
+      const most = full * (computer ? 0.26 : 0.22)
+      small.style.width = Math.max(phone ? 44 : 56, Math.min(most, tall / k)) + 'px'
       if (small.clientWidth * k > tall * 1.6) small.style.width = Math.max(30, (tall * 1.6) / k) + 'px'
+      const wide = Math.max(1, canvas('stage').clientWidth)
+      ratio = computer ? tall / wide : Math.min(0.85, Math.max(9 / 16, (small.clientWidth * k) / wide))
     } else {
-      const share = ((phone ? 170 : 240) / k / Math.max(1, $('more').clientWidth)) * 100
-      small.style.width = Math.min(100, share) + '%'
+      const wide = Math.min(full, (phone ? 170 : 240) / k)
+      $('more').classList.toggle('beside', computer && wide < full * 0.5)
+      small.style.width = wide + 'px'
+      ratio = 9 / 16
     }
-    // The picture of a tall room is taller too, level with its overview.
-    const wide = Math.max(1, canvas('stage').clientWidth)
-    ratio = beside ? Math.min(0.85, Math.max(9 / 16, (small.clientWidth * k) / wide)) : 9 / 16
+    if (beside) $('more').classList.remove('beside')
   }
   const find = (id: string) => place.versions.find((v) => v.id === id)
   /** Why there is no picture. */
@@ -815,7 +831,10 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
     near = both()
       ? [close(A.route!, B.route!), close(B.route!, A.route!)]
       : ([A, B].map((v) => Array<boolean>(v.route?.rows ?? 0).fill(false)) as typeof near)
+    steps = moments(...(routes ?? [null, null]))
+    early = both() && !one ? ahead(A.route!, B.route!) : []
     $('work').hidden = !routes
+    $('work').classList.toggle('one', one)
     $('keys').hidden = false
     $('hs').hidden = $('jump').hidden = !both()
     $('strip').style.cursor = both() ? '' : 'default'
@@ -826,9 +845,11 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
     $('solo').hidden = !solo || !place.versions.some((v) => v.id[0] === 'y')
     for (const id of ['strip', 'cap']) $(id).hidden = one
     const official = find('official')
+    const lead = both() && !one && start() ? early[B.route!.timed[start()]] : 0
     const what = [
       official?.date && !find('base') ? `官方版在这间房从 ${official.date} 起没变过。` : '',
       find('new')?.name === '收录版' ? '收录版是官方版加上这里收的改动。' : '',
+      lead && lead > 0 ? `到这一处时乙已经早 ${lead} 帧，是这间房前面那处省的。` : '',
     ].join('')
     $('what').textContent = what
     $('what').hidden = !what || solo
@@ -841,7 +862,9 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
     $('hd').textContent = one ? '这间房的按键' : '按键差在哪'
     $('cp').textContent = `复制${one ? '' : '乙'}整间 ${place.room} 的按键`
     layout()
-    if (routes) seek(fork() + 14)
+    // A little into it, unless they only part at the very end.
+    const from = fork()
+    if (routes) seek(from + 14 < end() ? from + 14 : from)
     else draw()
     el.setAttribute('aria-busy', 'false')
   }
@@ -899,24 +922,23 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
     })
   const step = (n: number) => {
     stop()
-    seek(row + n)
+    seek(now + n)
   }
   on($('play'), 'click', play)
   on($('bk'), 'click', () => step(-1))
   on($('fw'), 'click', () => step(1))
   on($('jump'), 'click', () => {
     stop()
-    const from = start()
-    const rows = forks().filter((i) => i >= from - 2)
-    seek(rows.find((i) => i > row) ?? rows[0] ?? from)
+    const all = forks()
+    seek(all.find((i) => i > now) ?? all[0] ?? fork())
   })
   /** The next jump or dash of either side, and round again after the last one. */
   const next = (kind: 'jumps' | 'dashes') => {
     stop()
-    const rows = drawn()
-      .flatMap((v) => v[kind])
+    const all = routes!
+      .flatMap((v, side) => (v ? v[kind].map((row) => stepOf(side, row)) : []))
       .sort((x, y) => x - y)
-    if (rows.length) seek(rows.find((i) => i > row) ?? rows[0])
+    if (all.length) seek(all.find((i) => i > now) ?? all[0])
   }
   on($('nj'), 'click', () => next('jumps'))
   on($('nd'), 'click', () => next('dashes'))
@@ -969,13 +991,14 @@ export function mount(el: HTMLElement, places: Compared[], o: Options) {
         at = i
       }
     }
-    seek(at)
+    seek(stepOf(routes![1] ? 1 : 0, at))
   })
   drag($('strip'), (e) => {
     if (!both()) return
     const r = $('strip').getBoundingClientRect()
     const n = Math.max(...books().map((b) => b.keys.length))
-    seek(Math.floor(((e.clientX - r.left) / r.width) * n) + LAG)
+    const side = +(e.clientY > r.top + r.height / 2)
+    seek(stepOf(side, Math.floor(((e.clientX - r.left) / r.width) * n) + LAG))
   })
   on(document, 'keydown', (e) => {
     const { tagName } = e.target as Element
