@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { seed } from '../scripts/fixtures.js'
 import { local } from '../scripts/local.js'
-import { account, accountSql, keep, putBack, verifier } from '../scripts/next-online.js'
+import { account, accountSql, fill, keep, putBack, verifier } from '../scripts/next-online.js'
 import { Refused } from '../scripts/next-build.js'
 import { DB, pool, tables } from '../server/store.js'
 
@@ -43,8 +43,8 @@ test('the account reads the old tables, writes only the new ones, and a backup c
   t.after(() => env.stop())
   // A database like the hosted one, where postgres is not a superuser.
   await env.pg.createDatabase('hosted')
-  const at = (user: string, password: string) =>
-    pool(env.url.replace(/\/\/.*@/, `//${user}:${password}@`).replace(/postgres$/, 'hosted'))
+  const at = (user: string, password: string, name = 'hosted') =>
+    pool(env.url.replace(/\/\/.*@/, `//${user}:${password}@`).replace(/postgres$/, name))
   const root = pool(env.url.replace(/postgres$/, 'hosted'))
   await root.query(`create role host with login createrole bypassrls password 'host';
     grant create on database hosted to host`)
@@ -79,9 +79,9 @@ test('the account reads the old tables, writes only the new ones, and a backup c
     insert into atelier_next.tracks values (repeat('b',12),'1A','{}');
     insert into atelier_next.track_rooms select repeat('b',12),n,'\\x1f8b' from generate_series(0,1200) n;
     insert into atelier_next.syncs(d) values ('{"n":1}'),('{"n":2}')`)
-  const all = async () =>
+  const all = async (db = mine) =>
     (
-      await mine.query(`select (select json_agg(t order by id) from atelier_next.entries t) as entries,
+      await db.query(`select (select json_agg(t order by id) from atelier_next.entries t) as entries,
         (select json_agg(t) from atelier_next.files t) as files,
         (select json_agg(t order by n) from atelier_next.track_rooms t) as pieces,
         (select json_agg(t order by id) from atelier_next.syncs t) as syncs,
@@ -106,6 +106,26 @@ test('the account reads the old tables, writes only the new ones, and a backup c
   eq(await all(), { ...before, rev: 8 })
   const { id } = (await mine.query(`insert into atelier_next.syncs(d) values ('{}') returning id`)).rows[0]
   assert(!before.syncs.some((s: { id: number }) => s.id === id))
+
+  // The whole of it in a database that has nothing yet, and never over one that has something.
+  await env.pg.createDatabase('again')
+  await env.db.pool.query('grant create on database again to host')
+  const again = at('host', 'host', 'again')
+  await fill(again, dir)
+  eq(await all(again), before)
+  for (const table of tables)
+    if (table !== 'tokens') eq(await n(again, 'atelier.' + table), await n(host, 'atelier.' + table), table)
+  await assert.rejects(fill(again, dir), (e) => e instanceof Refused && /已经有东西/.test(e.message))
+  await assert.rejects(fill(host, dir), Refused)
+  // The account gets in with the same SQL as the first time, and goes on where the backup ended.
+  await again.query(accountSql('secret'))
+  const next = at('atelier_sync', 'secret', 'again')
+  eq(await all(next), before)
+  eq((await next.query(`insert into atelier_next.syncs(d) values ('{}') returning id`)).rows, [
+    { id: before.syncs.at(-1).id + 1 },
+  ])
+  await next.end()
+  await again.end()
   await mine.end()
   await host.end()
 })

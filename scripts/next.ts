@@ -8,6 +8,8 @@
 //   npm run next -- backup                   copies the public site's tables here and tries the copy
 //   npm run next -- restore <backup>         makes the new tables what they were in that backup
 //                                            (--desk: what visitors sent in instead, only on this computer)
+//   npm run next -- restore <backup> --empty-db
+//                                            makes a new database out of all of it: DATABASE_URL says which
 //   npm run next -- desk                     says how the main switch is set and how much was sent in
 //   npm run next -- desk off|paused|open     sets it
 //   npm run next -- waiting <empty folder>   copies the files that still have to run in the real game there
@@ -28,7 +30,7 @@ import { CHAPTERS, checkOfficial, gather, officialFile, type Text } from '../ser
 import { Refused, build, type Extra } from './next-build.js'
 import { MODES, NOT_YET, desk, failed, played, turn, waiting } from './next-desk.js'
 import { history } from './next-history.js'
-import { account, keep, online, putBack } from './next-online.js'
+import { account, byUrl, fill, keep, online, putBack } from './next-online.js'
 import { describe, load, plan, total, write, type Seeds } from './next-sync.js'
 import { PORT, local } from './local.js'
 
@@ -188,6 +190,19 @@ try {
     const { db, where } = await online(extraAt)
     say(`库：${where}`)
     await keep(db, '.local/backup', say).finally(() => db.end())
+  } else if (command === 'restore' && flag('empty-db')) {
+    if (!folder || !existsSync(join(folder, 'next'))) throw new Refused('要写明是哪个备份文件夹')
+    const { db, where } = byUrl(process.env.DATABASE_URL)
+    say(`库：${where}`)
+    if (!flag('write'))
+      say('会在这个空库里建好所有的表，放进这份备份里的全部内容。确定的话，加上 --write 再跑一遍。')
+    else {
+      for (const line of await fill(db, resolve(folder))) say(line)
+      // Pages are kept under this number, and the lost database may have used some more since the backup.
+      await db.query('update atelier_next.state set rev=rev+1000')
+      say('放好了。登录凭证不在备份里，所有人要重新登录。')
+    }
+    await db.end()
   } else if (command === 'restore') {
     if (!folder || !existsSync(join(folder, 'next'))) throw new Refused('要写明是哪个备份文件夹')
     const part = flag('desk') ? 'desk' : 'next'

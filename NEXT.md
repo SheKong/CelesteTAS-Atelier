@@ -62,6 +62,26 @@ npm run next -- sync <清单文件夹> --online --write    # 真写
 - 要回到写之前：`npm run next -- restore .local/backup/<那一份> --online`，加 `--write` 才真换。只换新表，旧表和别人交来的东西不动。
 - 不要这个账号了，在 SQL Editor 跑 `grant atelier_sync to current_user; drop owned by atelier_sync; drop role atelier_sync;`。网站不用它，不受影响。
 
+## 线上库没了，从备份重来
+
+一条命令把一份备份整个放进全新的空库，表也一起建好。把站搬到别的项目也是这样做：
+
+1. 在 Supabase 建一个新项目，先别让网站连上去。
+2. 把新库的连接串放进环境变量 `DATABASE_URL`，跑下面两条。库里已经有东西的话不会动它。
+
+   ```sh
+   npm run next -- restore .local/backup/<那一份> --empty-db            # 只说会做什么
+   npm run next -- restore .local/backup/<那一份> --empty-db --write    # 真放
+   ```
+
+3. 去掉 `DATABASE_URL`，不然后面的命令还是用它连。再跑 `account <新项目编号> <地区>`，把 SQL 贴过去跑一次，以后同步和备份就用新库。
+4. 把 Vercel 里的 `DATABASE_URL` 换成新库的，重新部署。
+5. 照上一节同步一次，补上那份备份以后的改动。
+
+- 旧站、新站、别人交来的东西和总开关都回到备份那一刻。登录凭证不在备份里，所有人要重新登录。
+- 连接串里有密码，别贴到任何地方。
+- `backup` 每次在本地空库里恢复，走的就是这条路。
+
 ## 别人交来的东西
 
 审稿在网页上，旧站的管理员就是审核员，自己交的要别人审。剩下的用命令。和上面一样：不加 `--write` 只列出会做什么，线上的要加 `--online`。`sync` 不碰这些。

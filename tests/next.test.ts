@@ -8,12 +8,14 @@ import { flat, frames, split } from '../next/core.js'
 import { fromText } from '../next/keys.js'
 import { unpack } from '../next/route.js'
 import { Refused, build, type Extra } from '../scripts/next-build.js'
+import { fill, keep } from '../scripts/next-online.js'
 import { describe, load, plan, total, write } from '../scripts/next-sync.js'
 import { seed, users } from '../scripts/fixtures.js'
 import { local, migrate } from '../scripts/local.js'
 import { hash } from '../server/core.js'
 import { makeApp } from '../server/http.js'
 import { CHAPTERS, checkOfficial } from '../server/next-official.js'
+import { pool } from '../server/store.js'
 import { EXTRA, ROOMS, at, change, folder, timed, world, type Mine } from './next-world.js'
 
 const eq: (a: unknown, b: unknown, why?: string) => void = assert.deepEqual
@@ -109,8 +111,8 @@ test('the new site: sync, pages and the official repository', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'atelier-next-'))
   await folder(dir, repo, mine, words, ['2B', '5A'])
   const seeds = await repo.record()
-  const sync = async (more: Partial<Extra> = {}, remove = false) => {
-    const have = await load(db)
+  const sync = async (more: Partial<Extra> = {}, remove = false, to = db) => {
+    const have = await load(to)
     const official = Object.fromEntries(
       CHAPTERS.map((id) => [id, have.official.get(id) ?? seeds.chapters[id]]),
     )
@@ -125,7 +127,7 @@ test('the new site: sync, pages and the official repository', async (t) => {
       p,
       n: total(p, remove),
       lines: describe(p, rows, have),
-      go: () => write(db, p, rows, have, seeds, remove),
+      go: () => write(to, p, rows, have, seeds, remove),
     }
   }
 
@@ -601,6 +603,23 @@ test('the new site: sync, pages and the official repository', async (t) => {
     assert.ok(official.state === 'already_has_it')
     eq([official.same_inputs, official.same_find, official.by], [false, true, 'Flo'])
     eq((await sync({ leads: [], kept }, true)).n, 0)
+  })
+  await t.test('a new database made out of a backup takes the next sync', async () => {
+    const dir = await keep(db, mkdtempSync(join(tmpdir(), 'atelier-')), () => {}, 55694)
+    await env.pg.createDatabase('again')
+    const again = pool(env.url.replace(/postgres$/, 'again'))
+    t.after(() => again.end())
+    await fill(again, dir)
+    const records = async () => (await again.query('select id from atelier_next.syncs order by id')).rows
+    const were = await records()
+    assert(were.length > 1)
+    const kept = [...(await load(again)).entries.values()].filter((e) => e.status === 'lead')
+    eq(kept, [], 'the tests above took it away')
+    const next = await sync({}, false, again)
+    eq(next.p.entries.add, ['3a-r-02-lead'])
+    await next.go()
+    eq((await sync({}, false, again)).n, 0)
+    eq(await records(), [...were, { id: were.at(-1).id + 1 }])
   })
   await t.test('the old tables were never touched', async () => eq(await oldTables(), untouched))
 })

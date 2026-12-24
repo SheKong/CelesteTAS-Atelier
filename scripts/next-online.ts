@@ -11,7 +11,7 @@ import { DB, pool, tables, type Table } from '../server/store.js'
 import { backup, restore } from './bundle.js'
 import { Refused } from './next-build.js'
 import { hasDesk } from './next-desk.js'
-import { local } from './local.js'
+import { local, migrate } from './local.js'
 
 const ACCOUNT = 'atelier_sync'
 const beside = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
@@ -110,6 +110,22 @@ export async function online(folder: string) {
   throw new Refused(`连不上线上库：${last}。account.sql 贴进 Supabase 跑过了吗？`)
 }
 
+/** A new database by its connection string. On the way to one that is not on this computer all of it is
+ *  encrypted: a backup has real accounts in it. */
+export function byUrl(url = '') {
+  if (!URL.canParse(url)) throw new Refused('先把新库的连接串放进环境变量 DATABASE_URL')
+  const { username, host, hostname } = new URL(url)
+  const db = new pg.Pool({
+    connectionString: url,
+    ssl: !['127.0.0.1', 'localhost'].includes(hostname) && { ca: beside('supabase-ca.crt') },
+    max: 4,
+    connectionTimeoutMillis: 10000,
+    allowExitOnIdle: true,
+  })
+  db.on('error', () => {})
+  return { db, where: `${username}@${host}` }
+}
+
 const NAMES: Partial<Record<Table, string>> = {
   candidates: '改法',
   opportunities: '机会',
@@ -169,7 +185,7 @@ const saved = (dir: string, part: Part, table: string) =>
     .filter(Boolean)
 
 /** Makes the tables of one part what they were in that backup. The other part is not touched. */
-export async function putBack(db: pg.Pool, dir: string, part: Part = 'next') {
+export async function putBack(db: pg.Pool, dir: string, part: Part = 'next', isNew = false) {
   const all = Object.keys(NEW[part]).map((table) => ({ table, rows: saved(dir, part, table) }))
   const sql = await db.connect()
   try {
@@ -183,8 +199,13 @@ export async function putBack(db: pg.Pool, dir: string, part: Part = 'next') {
            select * from json_populate_recordset(null::atelier_${part}.${table},$1::json)`,
           [`[${rows.slice(i, i + 500).join(',')}]`],
         )
+    // The records of the syncs are numbered by a counter, and a new database starts again at 1. The public
+    // one gave out these numbers itself, so its counter is ahead, and the account may not move it.
+    if (part === 'next')
+      await sql.query(`select setval(c::regclass,(select coalesce(max(id),0)+1 from atelier_next.syncs),false)
+        from pg_get_serial_sequence('atelier_next.syncs','id') c where has_sequence_privilege(c,'update')`)
     // The number of a state is never used twice: pages are kept under it.
-    if (rev || part === 'desk')
+    if (!isNew && (rev || part === 'desk'))
       await sql.query('update atelier_next.state set rev=greatest(rev,$1::int)+1', [rev])
     await sql.query('commit')
   } catch (e) {
@@ -194,6 +215,25 @@ export async function putBack(db: pg.Pool, dir: string, part: Part = 'next') {
     sql.release()
   }
   return all.map(({ table, rows }) => `  ${NEW[part][table]}：${rows.length}`)
+}
+
+/** Makes a new, empty database what the public one was: the old tables, the new ones, and what visitors
+ *  sent in. Every backup is tried with this. */
+export async function fill(db: pg.Pool, dir: string) {
+  // The migrations fill these two by themselves.
+  const { rows: there } = await db.query(`select schemaname||'.'||tablename as t from pg_tables
+    where schemaname in ('atelier','atelier_next','atelier_desk') and tablename not in ('state','projects')`)
+  for (const { t } of there)
+    if ((await db.query(`select from ${t} limit 1`)).rowCount)
+      throw new Refused('这个库里已经有东西，没有动它。要换成一个全新的空库')
+  const all = new DB(db)
+  await migrate(all)
+  await all.tx(true, (d) => restore(d, dir))
+  const said: string[] = []
+  // A backup from before visitors could send anything has no folder for that.
+  for (const part of ['next', 'desk'] as const)
+    if (existsSync(join(dir, part))) said.push(...(await putBack(db, dir, part, true)))
+  return said
 }
 
 /** Copies the tables to a new folder here, restores the copy into an empty database and compares. */
@@ -222,7 +262,7 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
   const again = dir + '-restored'
   const env = await local(port)
   try {
-    await env.db.tx(true, (d) => restore(d, dir))
+    await fill(env.db.pool, dir)
     // Read it back from the database, not from what restore had in memory.
     await new DB(env.db.pool).tx(false, (d) => backup(d, again))
     const [kept, back] = [lines(dir), lines(again)]
@@ -236,7 +276,6 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
     }
     say('新表：')
     for (const [part, names] of fresh) {
-      await putBack(env.db.pool, dir, part)
       await env.db.tx(false, async (_, sql) => {
         for (const { t, n } of names) {
           const [a, b] = [saved(dir, part, t), await rowsOf(sql, part, t)]
