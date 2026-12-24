@@ -11,6 +11,7 @@ import { times, type Kind } from '../next/core.js'
 import { hash } from '../server/core.js'
 import { CHAPTERS, gather } from '../server/next-official.js'
 import { Simulator, judge, refer, type Program, type Verdict } from '../server/sim.js'
+import { KNOWN, sumOf } from '../server/sim-store.js'
 import { Refused } from './next-build.js'
 import { NOT_YET } from './next-desk.js'
 
@@ -212,8 +213,25 @@ export async function put(
   const old = await run(db, false, others)
   for (const { to, files } of all)
     say(`  ${NAMES[to]} ${files.length} 个，${MB(files.reduce((n, f) => n + f.whole.length, 0))}`)
+  const start = 'bin/' + basename(c.program[0])
+  const sum = sumOf(
+    start,
+    all.flatMap((x) => x.files).map((f) => ({ path: f.path, size: f.whole.length, sha: hash(f.whole) })),
+  )
+  say(`  指纹 ${sum}`)
+  const unknown =
+    KNOWN[c.version] === sum
+      ? []
+      : [
+          `代码还不认识它，网站不会跑。把 '${c.version}': '${sum}' 写进 server/sim-store.ts 的 KNOWN，再推上去`,
+        ]
   if (!write)
-    return [`会放进 ${c.version}`, ...(old.length ? [`会删掉没在用的 ${old.join('、')}`] : []), NOT_YET]
+    return [
+      `会放进 ${c.version}`,
+      ...(old.length ? [`会删掉没在用的 ${old.join('、')}`] : []),
+      ...unknown,
+      NOT_YET,
+    ]
   say('正在压缩，要几分钟。')
   const packed: { path: string; whole: Buffer; parts: Buffer[] }[] = []
   for (const { path, whole } of all.flatMap((x) => x.files)) {
@@ -226,10 +244,7 @@ export async function put(
   return run(db, true, async (sql) => {
     const gone = await others(sql)
     await sql.query('delete from atelier_sim.versions where version=any($1)', [gone])
-    await sql.query('insert into atelier_sim.versions(version,run) values($1,$2)', [
-      c.version,
-      'bin/' + basename(c.program[0]),
-    ])
+    await sql.query('insert into atelier_sim.versions(version,run) values($1,$2)', [c.version, start])
     const sums = new Map<string, string>()
     for (const { path, whole, parts } of packed) {
       await sql.query('insert into atelier_sim.files(version,path,size,sha) values($1,$2,$3,$4)', [
@@ -258,6 +273,7 @@ export async function put(
     return [
       ...(gone.length ? [`删掉了没在用的 ${gone.join('、')}`] : []),
       `放好了 ${c.version}：${sums.size} 块，压缩后 ${MB(bytes)}`,
+      ...unknown,
     ]
   })
 }
@@ -271,6 +287,11 @@ export const turn = (db: Pool, mode: 'off' | 'probe', version: string | undefine
       const have = rows.map((r) => r.version)
       if (!to || !have.includes(to))
         throw new Refused(`要写明用哪一版，库里有：${have.join('、') || '还没有，先跑 sim put'}`)
+      const list = `select run,(select json_agg(json_build_object('path',path,'size',size,'sha',sha))
+        from atelier_sim.files f where f.version=v.version) as files from atelier_sim.versions v where version=$1`
+      const { run, files } = (await sql.query(list, [to])).rows[0]
+      if (KNOWN[to] !== sumOf(run, files ?? []))
+        throw new Refused(`${to} 的指纹不在 server/sim-store.ts 的 KNOWN 里，或者对不上，网站不会跑它`)
     }
     if (write) await sql.query('update atelier_sim.state set mode=$1,version=$2', [mode, to])
     return [

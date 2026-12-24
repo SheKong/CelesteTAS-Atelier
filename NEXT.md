@@ -124,7 +124,7 @@ npx tsx scripts/sim-compare.ts <Finder 副本> <官方仓库副本> <文件夹>�
 - 头一次先在 SQL Editor 跑 `migrations/005-sim.sql`，最后一行应该是 `16 / 4 / off / false`。
 - 后四条里前面那条只看，后面三条不加 `--write` 只说会做什么。线上的加 `--online`。
 - 放进去的一版不会再改，有新的就换个版本名再放。加 `--remove` 会删掉没在用的旧版。一版压缩后约 25 MB。
-- `atelier_sync` 能放、能换版本，读不出内容。网站取出来以后逐个核对 SHA-256，对不上就不跑。
+- `atelier_sync` 能放、能换版本，读不出内容。网站只跑 `server/sim-store.ts` 的 `KNOWN` 里写着指纹的版本，`sim put` 会说指纹是多少；所以换一版模拟器要多推一行代码。取出来以后再逐个核对 SHA-256，对不上就不跑。
 - 官方版更新以后，对照不用马上重做：只有没法重放的那几段（片头、出图再进）改了才要。
 - 不要了：先 `sim off --online --write`，再在 SQL Editor 跑 `drop schema atelier_sim cascade`。
 

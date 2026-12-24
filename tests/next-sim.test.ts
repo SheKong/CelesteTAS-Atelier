@@ -27,7 +27,7 @@ import { load, plan, write } from '../scripts/next-sync.js'
 import { hash } from '../server/core.js'
 import { makeApp } from '../server/http.js'
 import { CHAPTERS } from '../server/next-official.js'
-import { depot, simState } from '../server/sim-store.js'
+import { KNOWN as RUNS, depot, simState } from '../server/sim-store.js'
 import { DB, pool } from '../server/store.js'
 import { EXTRA, ROOMS, change, folder, world } from './next-world.js'
 
@@ -213,11 +213,17 @@ test('putting it in, as the account of this computer', async () => {
   const heard: string[] = []
   const go = (write: boolean, more: Partial<Config> = {}, remove = false) =>
     put(mine, home, { ...c, ...more }, { write, remove }, (s) => heard.push(s))
-  eq(await go(false), ['会放进 pretend-1', NOT_YET])
+  const [plan1, unknown, last] = await go(false)
+  eq([plan1, last], ['会放进 pretend-1', NOT_YET])
   eq(heard[0], '  程序 2 个，0.0 MB')
   eq((await host.query('select from atelier_sim.versions')).rowCount, 0)
-  const [done] = await go(true)
+  const [done, still] = await go(true)
   assert.match(done, /^放好了 pretend-1：11 块，压缩后 1\.3 MB$/)
+  // What the code does not name is not switched on.
+  const sum = /^  指纹 ([0-9a-f]{64})$/.exec(heard[4])![1]
+  eq([unknown, still], Array(2).fill(`代码还不认识它，网站不会跑。把 'pretend-1': '${sum}' 写进 server/sim-store.ts 的 KNOWN，再推上去`)) // prettier-ignore
+  await refused(turn(mine, 'probe', 'pretend-1', true), /pretend-1 的指纹不在/)
+  RUNS['pretend-1'] = sum
   await refused(go(true), /已经有 pretend-1/)
   const names = (await host.query('select path from atelier_sim.files order by 1')).rows.map((r) => r.path)
   assert(!names.includes('starts/unused.json'))
@@ -246,6 +252,7 @@ test('putting it in, as the account of this computer', async () => {
   copyFileSync(join(home, 'sim', 'pretend-1', '7A.json'), join(home, 'sim', 'pretend-3', '7A.json'))
   await go(true, { version: 'pretend-2' })
   eq((await go(true, { version: 'pretend-3' }, true))[0], '删掉了没在用的 pretend-2')
+  RUNS['pretend-3'] = sum // the same files
   const versions = await host.query('select version from atelier_sim.versions order by 1')
   eq(versions.rows.map((r) => r.version), ['pretend-1', 'pretend-3']) // prettier-ignore
   eq((await host.query("select from atelier_sim.pieces where version='pretend-2'")).rowCount, 0)
@@ -348,24 +355,53 @@ test('no address gives anything of it away, and neither does a backup', async ()
   }
 })
 
+test('the database cannot bring a program of its own', async () => {
+  await turn(mine, 'probe', 'pretend-1', true)
+  const refusal = async (why: string) => {
+    const before = left()
+    const { status, d } = await probe({ chapter: '8B', again: true })
+    eq([status, d.error.code], [503, 'SIM_UNKNOWN'], why)
+    eq(left().filter((f) => !before.includes(f)), [], 'nothing was fetched') // prettier-ignore
+  }
+  // Everything the account of this computer can do: put a version in, add to one, and say which is used.
+  await mine.query("insert into atelier_sim.versions(version,run) values('mine-1','bin/mine.mjs')")
+  await mine.query("insert into atelier_sim.files values('mine-1','bin/mine.mjs',1,$1)", [hash('x')])
+  await mine.query(
+    "insert into atelier_sim.pieces(version,path,part,body) values('mine-1','bin/mine.mjs',0,'x')",
+  )
+  await refused(turn(mine, 'probe', 'mine-1', true), /mine-1 的指纹不在/)
+  await mine.query("update atelier_sim.state set version='mine-1'")
+  await refusal('a version of its own')
+  for (const name of ['constructor', 'empty']) {
+    await mine.query('insert into atelier_sim.versions(version,run) values($1,$2)', [name, 'bin/x'])
+    await mine.query('update atelier_sim.state set version=$1', [name])
+    await refusal(name)
+  }
+  await mine.query("update atelier_sim.state set version='pretend-3'")
+  await mine.query("insert into atelier_sim.files values('pretend-3','bin/more.mjs',1,$1)", [hash('x')])
+  await refusal('one more file in a version that is known')
+  await host.query("delete from atelier_sim.files where path='bin/more.mjs'")
+  eq((await probe({ chapter: '8B', again: true })).status, 200)
+})
+
 test('what came out of the database wrong is not run', async () => {
   const spoil = (sql: string) => host.query(sql)
-  const damaged = async () => {
+  const refusal = async (code: string) => {
     const { status, d } = await probe({ chapter: '8B', again: true })
-    eq([status, d.error.code], [503, 'SIM_DAMAGED'])
+    eq([status, d.error.code], [503, code])
   }
   await turn(mine, 'probe', 'pretend-1', true)
   const one = "version='pretend-1' and path='maps/two.bin'"
   const { body } = (await spoil(`select body from atelier_sim.pieces where ${one}`)).rows[0]
   await spoil(`update atelier_sim.files set sha='${'0'.repeat(64)}' where ${one}`)
-  await damaged()
+  await refusal('SIM_UNKNOWN')
   await spoil(`update atelier_sim.files set sha='${hash(SECRET)}',size=3 where ${one}`)
-  await damaged()
+  await refusal('SIM_UNKNOWN')
   await spoil(`update atelier_sim.files set size=${SECRET.length} where ${one}`)
   await spoil(`update atelier_sim.pieces set body='x' where ${one}`)
-  await damaged()
+  await refusal('SIM_DAMAGED')
   await spoil(`delete from atelier_sim.pieces where ${one}`)
-  await damaged()
+  await refusal('SIM_DAMAGED')
   for (let n = 0; left().length && n < 50; n++) await new Promise((done) => setTimeout(done, 20))
   eq(left(), [], 'and nothing stays on the disk')
   await host.query("insert into atelier_sim.pieces values('pretend-1','maps/two.bin',0,$1)", [body])

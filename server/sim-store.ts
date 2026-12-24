@@ -64,6 +64,14 @@ function* columns(all: Buffer) {
   }
 }
 type File = { path: string; size: number; sha: string }
+/** The versions this site runs, each with the sum of everything that belongs to it. The database says which
+ *  one is in use and holds the bytes, and that is all it decides: whoever can write to it cannot make this
+ *  server run something of theirs. A new version has to come through this file (`sim put` says its sum). */
+export const KNOWN: Record<string, string> = {
+  '6755476-1': '906d0fad2ee9cc66d6b1f87845ad63e0c6a8fdc44f87066c0564c8c8ba4026f0',
+}
+export const sumOf = (run: string, files: File[]) =>
+  hash([run, ...files.map((f) => `${f.path} ${f.size} ${f.sha}`).sort()].join('\n'))
 async function read(url: string, version: string) {
   check(/^[a-z0-9.-]{1,40}$/.test(version)) // COPY takes no parameters
   // Not from the pool: that has one connection here, and other visitors are waiting for it.
@@ -72,12 +80,14 @@ async function read(url: string, version: string) {
   const late = setTimeout(() => void db.end().catch(() => {}), WAIT)
   try {
     await db.connect()
-    const { rows } = await db.query<{ run: string; files: File[] }>(
+    const { rows } = await db.query<{ run: string; files: File[] | null }>(
       `select run,(select json_agg(json_build_object('path',path,'size',size,'sha',sha))
          from atelier_sim.files f where f.version=v.version) as files
        from atelier_sim.versions v where version=$1`,
       [version],
     )
+    if (KNOWN[version] !== sumOf(rows[0].run, rows[0].files ?? []))
+      throw new Problem('SIM_UNKNOWN', 503, { say: '代码里没有这一版模拟器的指纹，或者对不上，不跑。' })
     const sql = `copy (select path,body from atelier_sim.pieces where version='${version}' order by path,part)
       to stdout (format binary)`
     const all = await new Promise<Buffer>((done, failed) => {
@@ -89,7 +99,7 @@ async function read(url: string, version: string) {
       const name = path.toString()
       pieces.set(name, [...(pieces.get(name) ?? []), body])
     }
-    return { ...rows[0], pieces, bytes: all.length }
+    return { run: rows[0].run, files: rows[0].files!, pieces, bytes: all.length }
   } finally {
     clearTimeout(late)
     await db.end().catch(() => {})

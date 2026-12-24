@@ -47,7 +47,8 @@ alter table atelier_sim.files enable row level security;
 alter table atelier_sim.pieces enable row level security;
 
 -- The account of the computer this comes from (see scripts/next-sim.ts) puts versions in, takes old ones
--- out and says which one is used. It can not read a single byte of them.
+-- out and says which one is used. It can not read a single byte of them, and it can not make the site run
+-- something else: that runs only the versions its own code names (KNOWN in server/sim-store.ts).
 do $$ begin
   if exists(select from pg_roles where rolname='atelier_sync') then
     grant usage on schema atelier_sim to atelier_sync;
