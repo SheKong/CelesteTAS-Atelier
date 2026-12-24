@@ -239,6 +239,12 @@ test('the lines a change replaces', () => {
     diff(two, split(rest)).map((x) => [x.room, x.file, x.from, x.old, x.new]),
     [['q', 'part.tas', 6, ['6,U'], ['5,U']]],
   )
+  // Or for the part behind. The label of that room is then there twice, before the Read and inside it.
+  const first = main.replace('Read,part,Start,End', '#lvl_p\n4,D\n3,R\n2\n\n#lvl_q\nRead,part,lvl_q,End')
+  eq(
+    diff(two, split(first)).map((x) => [x.room, x.file, x.from, x.old, x.new]),
+    [['p', 'part.tas', 4, ['5,R'], ['3,R', '2']]],
+  )
   assert.throws(() => apply(files, [{ ...b, from: 4, to: 4 }]), /BLOCK_DOES_NOT_FIT/)
 
   // Lines that are only added come with the line before them, or the one after them right behind a label.

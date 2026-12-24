@@ -77,11 +77,13 @@ export function diff(official: Files, ours: string[]): Block[] {
   const plain = (l: string) => l.replace(/\s/g, '')
   const open = (list: string[], other: string[]) => {
     const kept = new Set(other.map(plain))
-    return list.flatMap((l, n): Line[] =>
+    const all = list.flatMap((l, n): Line[] =>
       readOf(l) && !kept.has(plain(l))
         ? flat([l], official.reads, official.name)
         : [[l, official.name, n + 1]],
     )
+    // The label right before a Read is also its first line. Once is enough.
+    return all.filter(([l], i) => !isLabel(l) || l.trim() !== all[i + 1]?.[0].trim())
   }
   const lines = open(official.lines, ours)
   const a = lines.map((l) => l[0].trimEnd())
