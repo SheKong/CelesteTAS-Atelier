@@ -1,9 +1,10 @@
 // Compares the rows worked out from the folder with what the database has, and writes the difference.
 import type { Pool } from 'pg'
 import type { Spot } from '../next/api.js'
-import type { Brief, Chapter, Detail, Entry, Log } from '../server/next-data.js'
+import { visitor, type Brief, type Chapter, type Detail, type Entry, type Log } from '../server/next-data.js'
 import { CHAPTERS, saveOfficial, type Official } from '../server/next-official.js'
 import { Refused, type Rows } from './next-build.js'
+import { hasDesk } from './next-desk.js'
 
 /** The history of the official repository a new database starts with. */
 export type Seeds = { at: string; head: string; chapters: Record<string, Official> }
@@ -74,6 +75,9 @@ export async function load(db: Pool) {
     await rows("select sha,chapter,d->>'made' as made from atelier_next.tracks"),
     await rows('select chapter,room,sha from atelier_next.maps'),
   ]
+  const sent = (await hasDesk(db))
+    ? await rows("select id,entry,sender,played from atelier_desk.listed where kind='tas'")
+    : []
   return {
     entries: new Map<string, Entry>(entries.map((r) => [r.brief.id, { ...r.brief, ...r.d }])),
     chapters: new Map<string, Chapter>(chapters.map((r) => [r.id, r.d])),
@@ -81,6 +85,8 @@ export async function load(db: Pool) {
     files: new Map<string, string>(files.map((r) => [r.sha, r.name])),
     tracks: new Map<string, string>(tracks.map((r) => [r.sha, r.made])),
     maps: new Map<string, string>(maps.map((r) => [`${r.chapter} ${r.room}`, r.sha])),
+    /** Only read here: what visitors sent in and is on the site. */
+    sent: new Map<string, Entry>(sent.map((r) => [r.id, visitor<Entry>(r)])),
   }
 }
 export type Stored = Awaited<ReturnType<typeof load>>
@@ -128,6 +134,12 @@ export function plan(rows: Rows, have: Stored, seeds: string[]) {
 }
 export type Plan = ReturnType<typeof plan>
 
+/** What visitors sent in and our files have now, but did not have before. */
+const joined = (rows: Rows, have: Stored) =>
+  rows.chapters.flatMap(({ id, ours: [file] }) => {
+    const was = have.chapters.get(id)?.ours[0]?.sent ?? []
+    return (file?.sent ?? []).filter((e) => !was.includes(e))
+  })
 const keysOf = (e: Entry) => e.blocks?.map((b) => b.new) ?? []
 /** What visitors are told about a sync. */
 export function log(p: Plan, rows: Rows, have: Stored, remove = false): Log {
@@ -137,8 +149,8 @@ export function log(p: Plan, rows: Rows, have: Stored, remove = false): Log {
     ids
       .map((id) => all.get(id)!)
       .sort((a, b) => CHAPTERS.indexOf(a.chapter) - CHAPTERS.indexOf(b.chapter) || a.order - b.order)
-      .map(({ id, chapter, rooms, part, flag, frames, status, by, base }): Spot => {
-        const apart = status !== 'lead' && base.text !== files.get(chapter)?.ours[0]?.base.text
+      .map(({ id, chapter, rooms, part, flag, frames, status, by, base, sender }): Spot => {
+        const apart = status !== 'lead' && !sender && base.text !== files.get(chapter)?.ours[0]?.base.text
         return { id, chapter, rooms, part, flag, frames, status, by, ...(apart && { apart }) }
       })
   /** Not when the same keys are only written down in other lines. */
@@ -148,7 +160,7 @@ export function log(p: Plan, rows: Rows, have: Stored, remove = false): Log {
   }
   return {
     by: rows.uploader,
-    add: spots(p.entries.add, entries, chapters),
+    add: spots([...p.entries.add, ...joined(rows, have)], new Map([...have.sent, ...entries]), chapters),
     change: spots(p.entries.change.filter(other), entries, chapters).map((e) => ({
       ...e,
       was: have.entries.get(e.id)!.frames,
@@ -157,7 +169,8 @@ export function log(p: Plan, rows: Rows, have: Stored, remove = false): Log {
     files: rows.chapters.flatMap(({ id, ours: [file] }) => {
       const [old] = have.chapters.get(id)?.ours ?? []
       if (!file || file.frames === old?.frames) return []
-      const { base } = rows.entries.find((e) => e.chapter === id && e.base.text === file.base.text)!
+      const own = rows.entries.find((e) => e.chapter === id && e.base.text === file.base.text)
+      const base = own?.base ?? have.official.get(id)!.now
       const time = ({ time, frames }: { time: string; frames: number }) => ({ time, frames })
       return [{ chapter: id, was: time(old && old.frames < base.frames ? old : base), now: time(file) }]
     }),
@@ -201,6 +214,10 @@ export function describe(p: Plan, rows: Rows, have: Stored, remove = false) {
     const [was, is] = [have.chapters.get(id)!, chapter.get(id)!]
     const same = time(was) === time(is)
     out.push(`  ~ ${id}：${same ? `${time(is)}，改了${differ(was, is)}` : `${time(was)} -> ${time(is)}`}`)
+  }
+  for (const id of joined(rows, have)) {
+    const { chapter, rooms, frames } = have.sent.get(id)!
+    out.push(`  收录版里并进了别人交的 ${id}：${chapter} ${rooms.join('、')}  -${frames}f`)
   }
   const count = (name: string, q: Plan['files'], unit: string) => {
     const old = q.gone.length ? `，${remove ? '删掉' : '用不着了'} ${q.gone.length} ${unit}` : ''

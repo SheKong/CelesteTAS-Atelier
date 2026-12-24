@@ -280,10 +280,10 @@ export function ways(
       out.push({ id, name, source: 'atelier', text, hash, route: routeOf(text) })
     const its = () =>
       e.download && after !== undefined && add('new', '这处的改法', e.download.sha.slice(0, 12), after)
-    if (e.sender) {
-      // It is not in our file, which may play the room in a third way.
+    if (e.sender && !(kept && mine === after)) {
+      // Our file does not have it, or has it in another form, and may play the room in a third way.
       its()
-      if (kept && mine !== today?.[1] && mine !== after) add('ours', '收录版', ours!.sha.slice(0, 12), mine)
+      if (kept && mine !== today?.[1]) add('ours', '收录版', ours!.sha.slice(0, 12), mine)
     } else if (kept) add('new', '收录版', ours!.sha.slice(0, 12), mine)
     else its()
   }

@@ -58,7 +58,8 @@ type Row = {
   章: string
   上游: { 计时: Clock; 'SHA-256': string }
   我们: { 计时: Clock; 文件名: string; 'SHA-256': string; 比上游快几帧: number }
-  改动: { 房间: string; 帧: number; 谁找到的: string; 单处文件: string; 状态: string }[]
+  /** 编号: for one that a visitor sent in, its address on the site. */
+  改动: { 房间: string; 帧: number; 谁找到的: string; 单处文件: string; 状态: string; 编号?: string }[]
   核对: { 实机: string }
   附属文件: string[]
 }
@@ -162,7 +163,7 @@ export async function build(
   folder: string,
   extra: Extra,
   official: Record<string, Official>,
-  before: { entries: Entry[]; tracks: Map<string, string> },
+  before: { entries: Entry[]; tracks: Map<string, string>; sent?: Map<string, Entry> },
   textAt: (commit: string, path: string) => Promise<Text>,
   say: (line: string) => void = () => {},
 ): Promise<Rows> {
@@ -183,10 +184,22 @@ export async function build(
   const signed = (finder: string) => {
     const found = finder.split(/[；;、]/).map((part) => {
       const known = extra.who.find(([word]) => part.includes(word))
-      must(known, `不认识的署名：${part}`)
+      must(known, `不认识的署名：${part}。是别人在网站上交的，就在清单这一条里写上“编号”`)
       return known[1]
     })
     return [...new Set(found)]
+  }
+  /** What a visitor sent in is on the site already, signed by them: here it is only counted. */
+  const sentIn = (chapter: string, c: Row['改动'][number], rooms: string[]) => {
+    if (!c.编号) return undefined
+    const e = before.sent?.get(c.编号)
+    must(e, `${chapter} ${c.房间}：交来的里没有 ${c.编号}，或者它不在列表里`)
+    must(
+      e.chapter === chapter && e.rooms.join() === rooms.join() && e.frames === c.帧,
+      `${chapter} ${c.房间}：和交来的对不上，${c.编号} 是 ${e.chapter} ${e.rooms.join('、')} -${e.frames}f`,
+    )
+    must(e.status === 'verified', `${c.编号} 还没标成实机验过。先跑 npm run next -- played ${c.编号}`)
+    return e
   }
   const versionAt = (chapter: string, commit: string) => {
     const n = official[chapter].history.v.findIndex((v) => v[3] === commit)
@@ -318,8 +331,11 @@ export async function build(
       const twins = live.flatMap((d, j) => (d.帧 === c.帧 && named[j].join() === named[i].join() ? [j] : []))
       const text = singles[i] ? about[Math.min(twins.indexOf(i), about.length - 1)] : undefined
       if (text) used.add(text)
-      return { c, blocks: own[i], s, text, single: singles[i] }
+      const sent = sentIn(id, c, s.rooms)
+      const by = sent?.by ?? signed(c.谁找到的)
+      return { c, blocks: own[i], s, text, single: singles[i], sent, by }
     })
+    const entered = made.filter((m) => !m.sent)
     const stem = (m: (typeof made)[number]) => {
       const nth = { 前一处: '1', 后一处: '2' }[partOf(m.c.房间) ?? '']
       const parts = m.c.单处文件
@@ -331,10 +347,11 @@ export async function build(
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/-$/, '')
     }
-    const ids = sameAs(
-      made.map((m) => ({ rooms: m.s.rooms, part: partOf(m.c.房间), frames: m.c.帧, after: m.s.after })),
+    const were = sameAs(
+      entered.map((m) => ({ rooms: m.s.rooms, part: partOf(m.c.房间), frames: m.c.帧, after: m.s.after })),
       before.entries.filter((e) => e.chapter === id && e.status !== 'lead'),
     )
+    const ids = made.map((m) => (m.sent ? m.sent.id : were[entered.indexOf(m)]))
     const gone = new Set([...extra.kept.map((e) => e.id), ...extra.leads.map((e) => e.id)])
     made.forEach((m, i) => {
       if (ids[i]) return
@@ -358,7 +375,8 @@ export async function build(
     const all = own.flat()
     const at = played(f)
     const first = own.map((blocks) => Math.min(...blocks.map((b) => at(b.file, b.from))))
-    const done: Entry[] = made.map((m, i) => {
+    const done: Entry[] = entered.map((m) => {
+      const i = made.indexOf(m)
       const id2 = ids[i]!
       const note = extra.notes[id2] ?? {}
       const words = m.text ?? extra.texts[id2]
@@ -394,7 +412,7 @@ export async function build(
         frames: m.c.帧,
         status: 'verified',
         how: words.how,
-        by: signed(m.c.谁找到的),
+        by: m.by,
         base,
         before: m.s.before,
         after: m.s.after,
@@ -419,15 +437,17 @@ export async function build(
       }
     })
     entries.push(...done)
+    const sent = made.flatMap((m) => m.sent?.id ?? [])
     chapter.ours.push({
       ...mine,
       ...keep(id, x.我们.文件名, body),
       timing: base.timing,
-      by: [...new Set(live.flatMap((c) => signed(c.谁找到的)))].join('、'),
+      by: [...new Set(made.flatMap((m) => m.by))].join('、'),
       sig: signature(fingerprints(ours)),
       rooms: fingerprints(ours),
       reads: readNames(lines),
       base: { commit: base.commit, date: base.date, text: base.text, sig },
+      ...(sent.length > 0 && { sent }),
       game: true,
     } satisfies Ours)
   }
@@ -486,7 +506,8 @@ export async function build(
   for (const x of list.章)
     for (const c of x.改动.filter((c) => c.状态 !== '在用')) {
       const [room] = c.房间.match(ROOM) ?? ['']
-      const have = [...entries, ...before.entries].some((e) => e.chapter === x.章 && e.rooms.includes(room))
+      const all = [...entries, ...before.entries, ...(before.sent?.values() ?? [])]
+      const have = all.some((e) => e.chapter === x.章 && e.rooms.includes(room))
       must(
         have,
         `${x.章} ${c.房间}：清单写着「${c.状态.slice(0, 12)}」，库里和 extra.json 的 kept 里都没有它`,

@@ -84,6 +84,8 @@ export type Ours = Timing & {
   /** Official files it still reads. They are taken from the official version it was made on. */
   reads: string[]
   base: Pick<Base, 'commit' | 'date' | 'text'> & { sig: string }
+  /** What visitors sent in and is part of this file. It stays an entry of theirs. */
+  sent?: string[]
   /** Played from start to finish in the real game. */
   game: boolean
   failed?: boolean

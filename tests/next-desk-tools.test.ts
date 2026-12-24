@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import type { Page } from '../next/api.js'
+import type { Index, Page, Updates } from '../next/api.js'
 import { split, times } from '../next/core.js'
 import type { Form, SentPage } from '../next/desk.js'
 import { seed, users } from '../scripts/fixtures.js'
@@ -119,8 +119,9 @@ test('what visitors sent in: the commands, their account and the backup', async 
     const official = Object.fromEntries(
       CHAPTERS.map((id) => [id, have.official.get(id) ?? seeds.chapters[id]]),
     )
-    const known = { entries: [...have.entries.values()], tracks: have.tracks }
-    const texts = Object.fromEntries(['4c-r-01', '4c-r-02'].map((id) => [id, { how: '早 1 帧起跳' }]))
+    const known = { entries: [...have.entries.values()], tracks: have.tracks, sent: have.sent }
+    const own = ['4c-r-01', '4c-r-02', '2b-r-01-2']
+    const texts = Object.fromEntries(own.map((id) => [id, { how: '早 1 帧起跳' }]))
     const rows = await build(dir, { ...EXTRA, texts }, official, known, repo.textAt)
     const p = plan(
       rows,
@@ -289,6 +290,88 @@ test('what visitors sent in: the commands, their account and the backup', async 
     eq(await waiting(mine, join(empty(), 'x')), ['没有待实机的文件。'])
     eq((await desk(mine))[2], '在列表里 3：待实机 0，实机验过 2，线索 1')
     eq((await ask<Page>('Kai', one + '.json')).answer.status, 'verified', 'the site says so at once')
+  })
+
+  await t.test('once played it goes into our file, and stays one entry of theirs', async () => {
+    const official = repo.at(repo.head, '2B.tas')!
+    const last = split(official)[split(official).indexOf('#lvl_r-02') - 2].trim()
+    const more: [string, string[]] = [last, [last.replace(/^\d+/, (n) => String(+n - 1))]]
+    /** Theirs and one of ours in the same room of 2B, and a chapter that has nothing but theirs. */
+    const both = (sent?: string): Mine[] => [
+      ...ours('r-01'),
+      {
+        chapter: '2B',
+        text: change(faster('2B', 'r-01', 1), [more], 1),
+        changes: [
+          { room: 'r-01', frames: 1, single: 'single/2B_r-01_1f.tas', text: faster('2B', 'r-01', 1), by: 'Player C', sent }, // prettier-ignore
+          { room: 'r-01', frames: 1, single: 'single/2B_r-01_2_1f.tas', text: change(official, [more], 1) },
+        ],
+      },
+      {
+        chapter: '5C',
+        text: faster('5C', 'r-01', 2),
+        changes: [{ room: 'r-01', frames: 2, by: 'Player C', sent: two }],
+      },
+    ]
+    const played = (is: boolean) =>
+      host.query('update atelier_desk.submissions set played=$2 where id=$1', [one, is])
+    await quiet(async () => {
+      await refused(sync(both()), /^不认识的署名：Player C。是别人在网站上交的，就在清单这一条里写上“编号”$/)
+      await refused(sync(both(back)), new RegExp(`^2B r-01：交来的里没有 ${back}，或者它不在列表里$`))
+      await refused(sync(both(two)), new RegExp(`^2B r-01：和交来的对不上，${two} 是 5C r-01 -2f$`))
+    })
+    await played(false)
+    await quiet(() =>
+      refused(sync(both(one)), new RegExp(`^${one} 还没标成实机验过。先跑 .* played ${one}$`)),
+    )
+    await played(true)
+
+    const get = async <T>(path: string) => (await ask<T>('Kai', path)).answer
+    const before = await kept()
+    const { batches: was } = await get<Updates>('updates.json')
+    eq(await sync(both(one)), [['2b-r-01-2'], []], 'theirs has an address already')
+    const { entries, chapters } = await get<Index>('index.json')
+    const mineToo = ['Player A with Model X']
+    eq(
+      entries.filter((e) => /2B|5C/.test(e.chapter)).map((e) => [e.id, e.status, e.by, e.sender]),
+      [
+        [one, 'verified', ['Player C'], 'Lin'],
+        ['2b-r-01-2', 'verified', mineToo, undefined],
+        [two, 'verified', ['Player C'], 'Lin'],
+      ],
+    )
+    eq(
+      [chapters['2B'], chapters['5C']].map((c) => [c.fastest.from, c.faster_by, c.fastest.by]),
+      [
+        ['atelier', 2, 'Player C、Player A with Model X'],
+        ['atelier', 2, 'Player C'],
+      ],
+    )
+    const [news, ...older] = (await get<Updates>('updates.json')).batches
+    eq(
+      [news.add.map((e) => [e.id, e.by, e.apart]), older],
+      [[[one, ['Player C'], undefined], ['2b-r-01-2', mineToo, undefined], [two, ['Player C'], undefined]], was], // prettier-ignore
+    )
+    eq(
+      news.files.map((f) => [f.chapter, f.was.frames - f.now.frames]),
+      [
+        ['2B', 2],
+        ['5C', 2],
+      ],
+    )
+    // With the same keys our file stands for it, and that one has a route. In 2B there is more in the room.
+    const names = async (id: string) => (await get<Page>(id + '.json')).compare[0].versions.map((v) => v.name)
+    eq(await names(two), ['官方版（现在的）', '收录版'])
+    eq(await names(one), ['官方版（现在的）', '这处的改法', '收录版'])
+    eq((await get<Page>('2b-r-01-2.json')).compare[0].others, [one])
+
+    eq(await sync(both(one)), [[], []])
+    eq((await get<Updates>('updates.json')).batches, [news, ...was], 'told once')
+    const state = '官方已有：01-08 abcdef0'
+    const taken: Mine = { chapter: '2B', text: official, changes: [{ room: 'r-01', frames: 1, state, sent: one }] } // prettier-ignore
+    eq(await sync([...ours('r-01'), taken]), [[], ['2b-r-01-2']], 'later the official version has it too')
+    eq(await sync(ours('r-01')), [[], []])
+    eq(await kept(), before, 'nothing of theirs was touched')
   })
 
   await t.test('played, while its owner takes it back', async () => {

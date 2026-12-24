@@ -130,7 +130,7 @@ async function sync() {
     const official = Object.fromEntries(
       CHAPTERS.map((id) => [id, have.official.get(id) ?? seeds.chapters[id]]),
     )
-    const known = { entries: [...have.entries.values()], tracks: have.tracks }
+    const known = { entries: [...have.entries.values()], tracks: have.tracks, sent: have.sent }
     let last = 0
     const rows = await build(resolve(folder), extra, official, known, texts(), (s) => {
       if (Date.now() - last < 5000) return

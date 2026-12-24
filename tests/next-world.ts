@@ -209,7 +209,16 @@ const map = (name: string) => ({
 export type Mine = {
   chapter: string
   text: string
-  changes: { room: string; frames: number; single?: string; text?: string; state?: string; by?: string }[]
+  changes: {
+    room: string
+    frames: number
+    single?: string
+    text?: string
+    state?: string
+    by?: string
+    /** Its address on the site, when a visitor sent it in. */
+    sent?: string
+  }[]
 }
 /** Writes the folder the way the maintainers of the list do. */
 export async function folder(dir: string, repo: Repo, mine: Mine[], words: string[], tracks: string[] = []) {
@@ -249,6 +258,7 @@ export async function folder(dir: string, repo: Repo, mine: Mine[], words: strin
         谁找到的: c.by ?? '甲会话',
         单处文件: c.single ?? '',
         状态: c.state ?? '在用',
+        编号: c.sent,
       })),
       核对: { 实机: '通过 2030-01-04' },
       附属文件: id === '5A' ? ['5S.tas'] : [],

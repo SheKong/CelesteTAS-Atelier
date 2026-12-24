@@ -38,7 +38,7 @@ const ABOUT =
   '每一批传了什么在 updates.json。时间都是 UTC。'
 const ABOUT_DESK =
   '有 sender 的条目是访客交的，审核员看过才放进来：sender 是交的人的账号名，how 和 by 是他自己写的。' +
-  '还没过实机的是 unverified。它们不算进 chapters 里的 fastest，只有它们的一章也写 leads_only。'
+  '还没过实机的是 unverified。没并进收录版的不算进 chapters 里的 fastest，只有这样的条目的一章也写 leads_only。'
 /** Parts of an entry that lists do not need. */
 const DETAIL = '{detail,flag,alone_note,checked_with,blocks,places,starts,download,tried,sure}'
 
@@ -360,10 +360,11 @@ export function nextRoutes(app: Hono, db: DB, origin: string, github: Fetch = fe
     ])
     const at = uploaded ? { ...s.at, upload: () => uploaded } : s.at
     const top = await head(origin, e, o.now, async () => o, tracks.length > 0, at)
-    // Our file has all of ours, and none of what visitors sent in.
-    const near = (x: Brief) => x.id !== e.id && x.chapter === e.chapter && x.status !== 'lead'
-    const others = e.status === 'lead' ? [] : s.entries.filter((x) => near(x) && (e.sender || !x.sender))
+    // Our file has all of ours, and of what visitors sent in only what was put into it.
     const [ours] = s.chapters.get(e.chapter)!.ours
+    const inside = (x: Brief) => !x.sender || !!ours?.sent?.includes(x.id)
+    const near = (x: Brief) => x.id !== e.id && x.chapter === e.chapter && x.status !== 'lead'
+    const others = e.status === 'lead' ? [] : s.entries.filter((x) => near(x) && (e.sender || inside(x)))
     return page(origin, top, e, o, ours, tracks, new Map(maps.map((m) => [m.room, m.sha])), others)
   }
   app.get('/api/next/:id{[0-9][a-z0-9-]*\\.json}', async (c) => {
