@@ -151,6 +151,34 @@ test('the account reads the old tables, writes only the new ones, and a backup c
       await mine.query("delete from atelier_next.files where chapter='2B'")
     },
   )
+  await t.test('to move the site a backup also has those who are signed in, otherwise never', async () => {
+    const [{ id }] = (await host.query('select id from atelier.accounts order by id limit 1')).rows
+    const token = { id: hash('s'), rev: 1, time: '2026-12-24T19:00:00.000Z', owner: id, method: 'password', expires: '2027-01-24T19:00:00.000Z' } // prettier-ignore
+    await host.query('insert into atelier.tokens(id,d) values ($1,$2)', [token.id, JSON.stringify(token)])
+    const signedIn = async (db: typeof mine) => (await db.query('select * from atelier.tokens')).rows
+    const said: string[] = []
+    const make = async (name: string, tokens: boolean) => {
+      const dir = await keep(
+        mine,
+        mkdtempSync(join(tmpdir(), 'atelier-')),
+        (s) => said.push(s),
+        55693,
+        tokens,
+      )
+      await env.pg.createDatabase(name)
+      await env.db.pool.query(`grant create on database ${name} to host`)
+      const db = at('host', 'host', name)
+      await fill(db, dir)
+      const rows = await signedIn(db)
+      await db.end()
+      return { rows, has: existsSync(join(dir, 'tokens.jsonl.gz')) }
+    }
+    eq(await make('without', false), { rows: [], has: false })
+    assert(!said.some((s) => s.includes('✓ 登录凭证')) && said.some((s) => /^登录凭证、限流计数/.test(s)))
+    eq(await make('moved', true), { rows: await signedIn(mine), has: true })
+    assert(said.includes('  ✓ 登录凭证：线上 1，备份 1，恢复后 1'))
+    await host.query('delete from atelier.tokens')
+  })
   async function full(db: typeof mine) {
     const dir = await keep(db, mkdtempSync(join(tmpdir(), 'atelier-')), () => {}, 55693)
     return { dir }

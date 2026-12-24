@@ -149,6 +149,7 @@ const NAMES: Partial<Record<Table, string>> = {
   accounts: '账号',
   agents: '代理',
   blobs: '底稿原文',
+  tokens: '登录凭证',
 }
 /** The tables of the new site, each before the ones that point to it, and those with what visitors sent in.
  *  Each part has a folder in the backup, and its schema is called after it. */
@@ -168,17 +169,17 @@ const NEW = {
 }
 type Part = keyof typeof NEW
 const fileOf = (dir: string, part: Part, table: string) => join(dir, part, table + '.jsonl.gz')
-/** Every row of a new table, the way the database writes it as JSON. */
-async function rowsOf(sql: pg.PoolClient, part: Part, table: string): Promise<string[]> {
-  await sql.query("set local timezone='UTC'")
-  const { rows } = await sql.query(`select row_to_json(t)::text as line from atelier_${part}.${table} t`)
-  return rows.map((r) => r.line).sort()
+/** Copies every row of a table to a file, the way the database writes it as JSON. */
+async function copy(sql: pg.PoolClient, table: string, file: string) {
+  await plainly(sql)
+  const { rows } = await sql.query<{ line: string }>(`select row_to_json(t)::text as line from ${table} t`)
+  const lines = rows.map((r) => r.line).sort()
+  writeFileSync(file, gzipSync(lines.join('\n')), { mode: 0o600 })
 }
-const saved = (dir: string, part: Part, table: string) =>
-  gunzipSync(readFileSync(fileOf(dir, part, table)))
-    .toString()
-    .split('\n')
-    .filter(Boolean)
+const linesIn = (file: string) => gunzipSync(readFileSync(file)).toString().split('\n').filter(Boolean)
+const saved = (dir: string, part: Part, table: string) => linesIn(fileOf(dir, part, table))
+/** Who is signed in. Only in a backup that was made to move the site. */
+const TOKENS = 'tokens.jsonl.gz'
 
 /** Makes the tables of one part what they were in that backup. The other part is not touched. */
 export async function putBack(db: pg.Pool, dir: string, part: Part = 'next', isNew = false) {
@@ -225,6 +226,11 @@ export async function fill(db: pg.Pool, dir: string) {
   const all = new DB(db)
   await migrate(all)
   await all.tx(true, (d) => restore(d, dir))
+  if (existsSync(join(dir, TOKENS)))
+    await db.query(
+      'insert into atelier.tokens(id,d) select id,d from json_populate_recordset(null::atelier.tokens,$1::json)',
+      [`[${linesIn(join(dir, TOKENS)).join(',')}]`],
+    )
   const said: string[] = []
   // A backup from before visitors could send anything has no folder for that.
   for (const part of ['next', 'desk'] as const)
@@ -232,11 +238,11 @@ export async function fill(db: pg.Pool, dir: string) {
   return said
 }
 
-/** The rows a backup has. Those who are signed in are left out. */
-const kept = (parts: Part[]): Of[] => [
+/** The rows a backup has. */
+const kept = (parts: Part[], tokens: boolean): Of[] => [
   // A file is packed again when it is put back. Its number is the hash of what is in it.
   ...tables
-    .filter((t) => t !== 'tokens')
+    .filter((t) => tokens || t !== 'tokens')
     .map((t) => ({ table: 'atelier.' + t, ...(t === 'blobs' && { by: 't.d::text' }) })),
   ...parts.flatMap((part) => Object.keys(NEW[part]).map((t) => ({ table: `atelier_${part}.${t}` }))),
 ]
@@ -258,8 +264,15 @@ async function newest(folder: string, empty: () => Promise<pg.Pool>) {
 }
 
 /** Copies the tables to a new folder here, restores the copy into an empty database and compares. The copy is
- *  whole, but only what the newest one here does not have comes from there. */
-export async function keep(db: pg.Pool, folder: string, say: (s: string) => void, port = 55683) {
+ *  whole, but only what the newest one here does not have comes from there. `tokens`: nobody has to sign in
+ *  again where it is restored. */
+export async function keep(
+  db: pg.Pool,
+  folder: string,
+  say: (s: string) => void,
+  port = 55683,
+  tokens = false,
+) {
   mkdirSync(folder, { recursive: true })
   const dir = join(folder, new Date().toLocaleString('sv-SE').replace(/[-:]/g, '').replace(' ', '-'))
   const env = await local(port)
@@ -279,7 +292,7 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
       await there.query('begin isolation level repeatable read read only')
       await here.query('begin')
       parts = ['next', ...((await hasDesk(there)) ? (['desk'] as const) : [])]
-      online = await follow(there, here, kept(parts))
+      online = await follow(there, here, kept(parts, tokens))
       await here.query('commit')
     } finally {
       took.stop()
@@ -289,12 +302,10 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
     }
     await new DB(was.db).tx(false, async (d, sql) => {
       backup(d, dir)
+      if (tokens) await copy(sql, 'atelier.tokens', join(dir, TOKENS))
       for (const part of parts) {
         mkdirSync(join(dir, part))
-        for (const table of Object.keys(NEW[part]))
-          writeFileSync(fileOf(dir, part, table), gzipSync((await rowsOf(sql, part, table)).join('\n')), {
-            mode: 0o600,
-          })
+        for (const t of Object.keys(NEW[part])) await copy(sql, `atelier_${part}.${t}`, fileOf(dir, part, t))
       }
     })
     say(`备份好了：${dir}`)
@@ -309,7 +320,7 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
     try {
       await sql.query('begin read only')
       await plainly(sql)
-      back = await sums(sql, kept(parts))
+      back = await sums(sql, kept(parts, tokens))
       await sql.query('rollback')
     } finally {
       sql.release()
@@ -317,13 +328,13 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
     const wrong: string[] = []
     const compare = (table: string, file: string, name: string) => {
       const [a, b] = [online.get(table)!, back.get(table)!]
-      const n = gunzipSync(readFileSync(file)).toString().split('\n').filter(Boolean).length
+      const n = linesIn(file).length
       const same = a.sum === b.sum && a.rows === n && a.rows === b.rows
       if (!same) wrong.push(table)
       say(`  ${same ? '✓' : '✗'} ${name}：线上 ${a.rows}，备份 ${n}，恢复后 ${b.rows}`)
     }
     for (const t of tables)
-      if (t !== 'tokens') compare('atelier.' + t, join(dir, t + '.jsonl.gz'), NAMES[t] ?? t)
+      if (tokens || t !== 'tokens') compare('atelier.' + t, join(dir, t + '.jsonl.gz'), NAMES[t] ?? t)
     say('新表：')
     for (const part of parts)
       for (const [t, name] of Object.entries(NEW[part]))
@@ -335,7 +346,7 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
     await env.stop()
   }
   say('在这台电脑的空库里恢复过一次，逐行都一样。')
-  say('登录凭证、限流计数、请求和报错记录不在里面，它们会自己过期。')
+  say(`${tokens ? '' : '登录凭证、'}限流计数、请求和报错记录不在里面，它们会自己过期。`)
   say('备份里有真实用户的编号和没公开的稿件，别发给别人，也别放进仓库。')
   return dir
 }

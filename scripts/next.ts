@@ -6,6 +6,7 @@
 //   npm run next -- account <ref> <region>   makes this computer an account on the public site's database
 //                                            (--new: with a new password)
 //   npm run next -- backup                   copies the public site's tables here and tries the copy
+//                                            (--tokens: with those who are signed in, to move the site)
 //   npm run next -- restore <backup>         makes the new tables what they were in that backup
 //                                            (--desk: what visitors sent in instead, only on this computer)
 //   npm run next -- restore <backup> --empty-db
@@ -198,7 +199,7 @@ try {
   } else if (command === 'backup') {
     const { db, where } = await online(extraAt)
     say(`库：${where}`)
-    await keep(db, '.local/backup', say).finally(() => db.end())
+    await keep(db, '.local/backup', say, undefined, flag('tokens')).finally(() => db.end())
   } else if (command === 'restore' && flag('empty-db')) {
     if (!folder || !existsSync(join(folder, 'next'))) throw new Refused('要写明是哪个备份文件夹')
     const { db, where } = byUrl(process.env.DATABASE_URL)
