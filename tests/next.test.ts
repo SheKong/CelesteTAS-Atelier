@@ -211,6 +211,56 @@ test('the new site: sync, pages and the official repository', async (t) => {
     )
   })
 
+  await t.test('two changes that meet on the same lines: our file says how that room is played', async () => {
+    const [r1, r2, r3] = ROOMS['2B'].map(([, lines]) => lines)
+    const line = r2[2]
+    const [first, last]: [string, string[]][] = [[r1[0], shorter(r1[0], 1)], [r3[0], shorter(r3[0], 1)]] // prettier-ignore
+    const one = change(two, [first, [line, shorter(line, 1)]], 2)
+    const other = change(two, [[line, ['1,D', ...shorter(line, 2)]], last], 2)
+    /** Both at once: the room where they meet is played in a third way. */
+    const both = (...more: [string, string[]][]) =>
+      change(two, [first, [line, ['1,D,X', ...shorter(line, 3)]], last, ...more], 4)
+    const list = (text = both()): Mine[] => [
+      {
+        chapter: '2B',
+        text,
+        changes: [
+          { room: 'r-01、r-02', frames: 2, single: 'single/2B_r-01_r-02_2f.tas', text: one },
+          { room: 'r-02、r-03', frames: 2, single: 'single/2B_r-02_r-03_2f.tas', text: other },
+        ],
+      },
+    ]
+    const rows = async (mine: Mine[]) => {
+      const at = mkdtempSync(join(tmpdir(), 'atelier-next-'))
+      await folder(at, repo, mine, ['-4f 2B 0:01.000(1) -> 0:01.000(1)', '-2f [r-01、r-02]: 先', '-2f [r-02、r-03]: 后']) // prettier-ignore
+      const none = { entries: [], tracks: new Map<string, string>() }
+      return build(at, EXTRA, seeds.chapters, none, repo.textAt)
+    }
+    const { entries, chapters, files, notes } = await rows(list())
+    const text = (sha: string) => files.find((f) => f.sha === sha)!.body.toString()
+    eq(
+      entries.map((e) => [e.id, e.how, e.blocks!.map((b) => [b.room, ...b.new]), e.starts]),
+      [
+        ['2b-r-01-r-02', '先', [['r-01', shorter(r1[0], 1)[0]], ['r-02', shorter(line, 1)[0]]], { 'r-01': 0, 'r-02': 2 }], // prettier-ignore
+        ['2b-r-02-r-03', '后', [['r-02', '1,D', shorter(line, 2)[0]], ['r-03', shorter(r3[0], 1)[0]]], { 'r-02': 2, 'r-03': 0 }], // prettier-ignore
+      ],
+      'each is told the way it was found',
+    )
+    eq(
+      entries.map((e) => text(e.download!.sha)),
+      [one, other],
+      'and its file is the one that ran',
+    )
+    const ours = chapters.find((c) => c.id === '2B')!.ours[0]
+    eq([text(ours.sha), ours.frames], [both(), entries[0].base!.frames - 4])
+    assert.ok(notes.includes('2B r-02：有几处改动叠在同一段上，收录版里这一间照整章的文件'))
+    const no = (mine: Mine[], what: RegExp) =>
+      assert.rejects(rows(mine), (e) => e instanceof Refused && what.test(e.message))
+    const more: [string, string[]] = [r3[3], ['1,D', ...shorter(r3[3], 1)]]
+    await no(list(both(more)), /^2B：r-03 里有一处不同，清单里没有认领它的改动$/)
+    const third = { room: 'r-02', frames: 0 }
+    await no([{ ...list()[0], changes: [...list()[0].changes, third] }], /^2B r-02：r-02 里有几处改动叠在一起，每一处都要有单处文件$/) // prettier-ignore
+  })
   await t.test('a room that is visited twice has the visit in its name', async () => {
     const again = world()
     const visits = ROOMS['9'].map(([r, l], i): [string, string[]] => [['c-00 (0)', 'c-00 (1)', r][i], l])

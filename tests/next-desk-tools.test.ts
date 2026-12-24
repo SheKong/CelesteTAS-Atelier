@@ -368,6 +368,33 @@ test('what visitors sent in: the commands, their account and the backup', async 
     eq(await sync(both(one)), [[], []])
     eq((await get<Updates>('updates.json')).batches, [news, ...was], 'told once')
 
+    // Ours can also be on the very line that theirs is on. Then our file has the room in a third form.
+    const start = split(official)[split(official).indexOf('#lvl_r-01') + 1].trim()
+    const less = (by: number, ...more: string[]): [string, string[]] => [start, [...more, start.replace(/^\d+/, (n) => String(+n - by))]] // prettier-ignore
+    const [, theirs] = both(one)
+    const meets: Mine = {
+      chapter: '2B',
+      text: change(official, [less(4, '1,D,X'), more], 4),
+      changes: [
+        theirs.changes[0],
+        {
+          room: 'r-01',
+          frames: 3,
+          single: 'single/2B_r-01_3f.tas',
+          text: change(official, [less(3, '1,D'), more], 3),
+        },
+      ],
+    }
+    eq(await sync([...ours('r-01'), meets, both(one)[2]]), [[], []])
+    const ways = async (id: string) => {
+      const { versions, others } = (await get<Page>(id + '.json')).compare[0]
+      return [versions.map((v) => v.name), others]
+    }
+    eq(await ways(one), [['官方版（现在的）', '这处的改法', '收录版'], ['2b-r-01-2']])
+    eq(await ways('2b-r-01-2'), [['官方版（现在的）', '收录版'], [one]])
+    eq((await get<Index>('index.json')).chapters['2B'].faster_by, 4)
+    eq(await sync(both(one)), [[], []])
+
     // A lead of ours that a visitor made come true says so, once that is played.
     const lead = { id: '1c-r-02-lead', chapter: '1C', rooms: ['r-02'], frames: 1, how: '早 1 帧出房', by: mineToo, at: repo.log('1C.tas')[0].sha } // prettier-ignore
     await quiet(async () => {

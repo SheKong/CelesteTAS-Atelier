@@ -224,6 +224,7 @@ export async function build(
   }
   const entries: Entry[] = []
   const relabelled: string[] = []
+  const notes = [`说明用的是 ${words}`]
   const chapters: Chapter[] = []
   let total = 0
   for (const id of CHAPTERS) {
@@ -299,8 +300,26 @@ export async function build(
       must(blocks.length, `${id} ${c.房间}：单处文件和官方版没有不同`)
       return blocks
     })
+    // Two changes can meet on the same lines. Then neither is in our file the way it was found: the room was
+    // put together anew for both, and the file that ran in the game says how.
+    const meet = (a: Change, b: Change) => a.file === b.file && a.from <= b.to && b.from <= a.to
+    const met = new Set(
+      own.flatMap((blocks, i) =>
+        blocks
+          .filter((a) => own.slice(i + 1).some((other) => other.some((b) => meet(a, b))))
+          .map((a) => a.room),
+      ),
+    )
+    const asRun = met.size ? diff(f, lines).filter((b) => met.has(b.room)) : []
+    const inOurs = (blocks: Change[]) => [...blocks.filter((b) => !met.has(b.room)), ...asRun]
+    for (const r of met) {
+      const room = r.split('#')[0]
+      const none = live.find((_, i) => !singles[i] && named[i].includes(room))
+      must(!none, `${id} ${none?.房间}：${room} 里有几处改动叠在一起，每一处都要有单处文件`)
+      notes.push(`${id} ${room}：有几处改动叠在同一段上，收录版里这一间照整章的文件`)
+    }
     // The rest of the chapter file belongs to the changes that have no file of their own.
-    const claimed = own.flat()
+    const claimed = inOurs(own.flat())
     const rest = diff(apply(f, claimed), lines).map((b) => {
       let from = b.from
       for (const c of claimed.filter((c) => c.file === b.file).sort((p, q) => p.from - q.from)) {
@@ -318,7 +337,7 @@ export async function build(
       )
       own[at[0]].push(b)
     }
-    const same = apply(f, own.flat())
+    const same = apply(f, inOurs(own.flat()))
     const ours = rooms(flat(lines, f.reads, f.name))
     must(
       signature(fingerprints(rooms(flat(same.lines, same.reads, same.name)))) ===
@@ -379,7 +398,7 @@ export async function build(
       own[i] = m.blocks = was.blocks
       m.s = shape(f, was.blocks)
     })
-    const all = own.flat()
+    const all = inOurs(own.flat())
     const at = played(f)
     const first = own.map((blocks) => Math.min(...blocks.map((b) => at(b.file, b.from))))
     const done: Entry[] = entered.map((m) => {
@@ -459,7 +478,6 @@ export async function build(
     } satisfies Ours)
   }
   must(total === list.合计快几帧, `各章加起来是 ${total} 帧，清单写的合计是 ${list.合计快几帧} 帧`)
-  const notes = [`说明用的是 ${words}`]
   for (const t of said.filter((t) => !used.has(t)))
     notes.push(`说明里有一句没有对应的改动，没用上：${t.chapter} ${t.rooms.join('、')} -${t.frames}f`)
 
