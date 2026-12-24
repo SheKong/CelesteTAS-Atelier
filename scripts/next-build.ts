@@ -529,9 +529,12 @@ export async function build(
       lead.rooms.some((id) => r.id === id || r.id.replace(/ \(\d+\)$/, '') === id),
     )
     must(found.length >= lead.rooms.length, `${lead.id}：官方文件里找不到 ${lead.rooms.join('、')}`)
+    // It can also be a visitor who made it come true.
+    const did =
+      lead.done_by && [...entries, ...(before.sent?.values() ?? [])].find((e) => e.id === lead.done_by)
     must(
-      !lead.done_by || entries.some((e) => e.id === lead.done_by && e.status !== 'lead'),
-      `${lead.id}：写着已经做成，见 ${lead.done_by}，可是没有这一处`,
+      !lead.done_by || (did && did.status === 'verified'),
+      `${lead.id}：写着已经做成，见 ${lead.done_by}，可是没有这一处，或者它还没过实机`,
     )
     entries.push({
       ...words,

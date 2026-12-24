@@ -10,7 +10,7 @@ import { split, times } from '../next/core.js'
 import type { Form, SentPage } from '../next/desk.js'
 import { seed, users } from '../scripts/fixtures.js'
 import { local } from '../scripts/local.js'
-import { Refused, build } from '../scripts/next-build.js'
+import { Refused, build, type Extra } from '../scripts/next-build.js'
 import { NOT_YET, desk, failed, played, spot, turn, waiting } from '../scripts/next-desk.js'
 import { accountSql, keep, putBack } from '../scripts/next-online.js'
 import { load, plan, write } from '../scripts/next-sync.js'
@@ -112,7 +112,7 @@ test('what visitors sent in: the commands, their account and the backup', async 
 
   /* ---------- a sync with --remove, by that account ---------- */
   const seeds = await repo.record()
-  const sync = async (mines: Mine[]) => {
+  const sync = async (mines: Mine[], extra: Partial<Extra> = {}) => {
     const dir = empty()
     await folder(dir, repo, mines, ['-1f [r-01]: 早 1 帧起跳'])
     const have = await load(mine)
@@ -122,7 +122,7 @@ test('what visitors sent in: the commands, their account and the backup', async 
     const known = { entries: [...have.entries.values()], tracks: have.tracks, sent: have.sent }
     const own = ['4c-r-01', '4c-r-02', '2b-r-01-2']
     const texts = Object.fromEntries(own.map((id) => [id, { how: '早 1 帧起跳' }]))
-    const rows = await build(dir, { ...EXTRA, texts }, official, known, repo.textAt)
+    const rows = await build(dir, { ...EXTRA, texts, ...extra }, official, known, repo.textAt)
     const p = plan(
       rows,
       have,
@@ -367,6 +367,17 @@ test('what visitors sent in: the commands, their account and the backup', async 
 
     eq(await sync(both(one)), [[], []])
     eq((await get<Updates>('updates.json')).batches, [news, ...was], 'told once')
+
+    // A lead of ours that a visitor made come true says so, once that is played.
+    const lead = { id: '1c-r-02-lead', chapter: '1C', rooms: ['r-02'], frames: 1, how: '早 1 帧出房', by: mineToo, at: repo.log('1C.tas')[0].sha } // prettier-ignore
+    await quiet(async () => {
+      const wrong = /^1c-r-02-lead：写着已经做成，见 \S+，可是没有这一处，或者它还没过实机$/
+      await refused(sync(both(one), { leads: [{ ...lead, done_by: back }] }), wrong)
+    })
+    eq(await sync(both(one), { leads: [{ ...lead, done_by: two }] }), [[lead.id], []])
+    eq((await get<Page>(lead.id + '.json')).done_by, two)
+    eq((await get<Index>('index.json')).chapters['1C'].state, 'nothing_yet')
+    eq(await sync(both(one)), [[], [lead.id]])
     const state = '官方已有：01-08 abcdef0'
     const taken: Mine = { chapter: '2B', text: official, changes: [{ room: 'r-01', frames: 1, state, sent: one }] } // prettier-ignore
     eq(await sync([...ours('r-01'), taken]), [[], ['2b-r-01-2']], 'later the official version has it too')
