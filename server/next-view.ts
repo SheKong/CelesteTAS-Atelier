@@ -1,0 +1,298 @@
+// Turns stored rows into what the pages and the JSON show. Marks, line numbers and "the fastest
+// version" are worked out here on every request, against the official version of the moment.
+import { chapterState, fastest, gameCheck, mark, roomOf, type GameCheck, type Version } from '../next/core.js'
+import type { ChapterView, Head, OurFile, Page, RoomWays, Standing, Way } from '../next/api.js'
+import {
+  REPOSITORY,
+  roomsNow,
+  updatesSince,
+  versionOf,
+  type Now,
+  type Official,
+  type Step,
+} from './next-official.js'
+import type { Brief, Chapter, Detail, Ours, TrackInfo } from './next-data.js'
+
+export const GITHUB = 'https://github.com/' + REPOSITORY
+/** Today's official version, with the last change of its timing. */
+export type Today = Now & { last: Step }
+export type Track = TrackInfo & { sha: string }
+
+const STATE: Record<ReturnType<typeof chapterState>, ChapterView['state']> = {
+  fast: 'faster_than_official',
+  lead: 'leads_only',
+  none: 'nothing_yet',
+}
+const CHECK: Record<GameCheck, ChapterView['fastest']['game_check']> = {
+  yes: 'pass',
+  no: 'fail',
+  not: 'unknown',
+}
+export const fileUrl = (origin: string, f: { sha: string; name: string }) =>
+  `${origin}/api/next/files/${f.sha.slice(0, 12)}/${encodeURIComponent(f.name)}`
+
+export function chapterView(origin: string, chapter: Chapter, now: Today, entries: Brief[]): ChapterView {
+  type Candidate = Version & { own?: Ours }
+  const versions: Candidate[] = [
+    { ...now, src: 'official', real: true },
+    ...chapter.ours.map((own): Candidate => ({
+      ...own,
+      src: 'atelier',
+      kind: own.timing,
+      real: !!own.game,
+      base: { sig: own.base.sig },
+      own,
+    })),
+  ]
+  const f = fastest(versions)
+  const official = {
+    time: now.time,
+    frames: now.frames,
+    timing: now.kind,
+    date: now.last[0],
+    by: now.last[1],
+    commit: now.commit,
+    updated: now.date,
+    url: `${GITHUB}/blob/HEAD/${chapter.id}.tas`,
+    history: `${GITHUB}/commits/HEAD/${chapter.id}.tas`,
+  }
+  const file = ({ own }: Candidate): OurFile => ({
+    time: own!.time,
+    frames: own!.frames,
+    timing: own!.timing,
+    date: own!.date,
+    by: own!.by,
+    file: fileUrl(origin, own!),
+    needs: own!.reads,
+    made_on: { commit: own!.base.commit, date: own!.base.date },
+  })
+  const { own } = f.best
+  /** The run in the real game was of this very version. */
+  const { tested } = chapter
+  const ran = own ? !!own.game : tested.sig === now.sig
+  return {
+    state: STATE[chapterState(versions, entries)],
+    faster_by: f.official.frames - f.best.frames,
+    fastest: {
+      ...(own ? { from: 'atelier', ...file(f.best) } : { from: 'official', ...official }),
+      game_check: CHECK[gameCheck(chapter.tested, f.best)],
+      checked: (ran && (own ? own.game : tested.date)) || null,
+      note: (!own && ran && tested.note) || null,
+    },
+    official,
+    behind: f.behind,
+    waiting: f.waiting.map(file),
+    overtaken: f.beaten.map(file),
+  }
+}
+
+/** What the official file did to the rooms of an entry since the entry was made. */
+export async function standing(e: Brief, now: Now, history: () => Promise<Official>): Promise<Standing> {
+  const rooms = roomsNow(now)
+  if (!mark(e, rooms, [])) return { state: 'unchanged' }
+  const o = await history()
+  const m = mark(e, rooms, updatesSince(o, versionOf(o, e.base.text)))!
+  return {
+    state: m.kind === 'has' ? 'already_has_it' : 'base_changed',
+    same_inputs: m.kind === 'has' && m.same,
+    commit: m.update?.commit,
+    date: m.update?.date,
+    by: m.update?.who,
+    frames: m.update ? -m.update.d : null,
+  }
+}
+export async function head(
+  origin: string,
+  e: Brief,
+  now: Now,
+  history: () => Promise<Official>,
+  route: boolean,
+): Promise<Head> {
+  const { file, commit, date, by, time, frames, timing, text } = e.base
+  return {
+    id: e.id,
+    chapter: e.chapter,
+    rooms: e.rooms,
+    part: e.part,
+    frames: e.frames,
+    status: e.status,
+    how: e.how,
+    by: e.by,
+    date: e.date,
+    ...(e.status === 'lead'
+      ? { gap: e.gap, gap_size: e.gap_size }
+      : { alone: e.alone ?? null, with: e.with ?? [] }),
+    official: await standing(e, now, history),
+    base: {
+      file,
+      commit,
+      date,
+      by,
+      time,
+      frames,
+      timing,
+      current: text === now.text,
+      url: `${GITHUB}/blob/${commit}/${file}`,
+    },
+    route,
+    json: `${origin}/api/next/${e.id}.json`,
+  }
+}
+
+const APPLY =
+  '在 file 里把 from 到 to 这几行换成 new。fits_official_now 为 true 时，行号按官方版现在的文件算；' +
+  '为 false 时，按 base.commit 那一版算。几处一起套，从后往前换，行号才不会错位。'
+/** Everything about one entry. */
+export function page(
+  origin: string,
+  top: Head,
+  e: Brief & Detail,
+  o: Official,
+  ours: Ours | undefined,
+  tracks: Track[],
+  /** Address of the map of each room, by the name the game has for it. */
+  maps: Map<string, string>,
+  /** Other changes of the chapter. */
+  others: Brief[],
+): Page {
+  const { now } = o
+  const place = new Map(now.rooms.map(([room, hash, ...at]) => [room, { hash, at }]))
+  const before = new Map(e.before)
+  /** How far a line of the base has moved in today's file. null when the room is not the same there. */
+  const moved = (room: string) => {
+    const was = e.places[room]
+    const is = place.get(room)
+    const same = is?.hash === before.get(room) && is?.at[0] === was[0] && is.at[2] === was[2]
+    return same ? is.at[1] - was[1] : null
+  }
+  const official = tracks.find((t) => t.sha === now.text.split('-')[0])
+  const compare = e.before.map(([room]): RoomWays => {
+    const versions = ways(room, e, o, ours, tracks)
+    const [sha, n] = versions.find((v) => v.route)?.route?.split('/') ?? []
+    const name = sha && tracks.find((t) => t.sha === sha)!.rooms[+n]
+    return {
+      room,
+      start: e.starts?.[room] ?? 0,
+      others: others.filter((x) => x.before.some(([r]) => r === room)).map((x) => x.id),
+      map: name ? maps.get(name) : undefined,
+      never: !sha && !!official && !(room in official.labels),
+      versions,
+    }
+  })
+  if (e.status === 'lead')
+    return {
+      ...top,
+      tried: e.tried ?? [],
+      sure: e.sure,
+      official_lines: e.before.flatMap(([room]) => {
+        const at = place.get(room)?.at
+        return at ? [{ room, file: at[0], from: at[1], to: at[1] + at[2] - 1 }] : []
+      }),
+      compare,
+    }
+  const file = e.download!
+  return {
+    ...top,
+    detail: e.detail,
+    flag: e.flag,
+    alone_note: e.alone_note,
+    checked_with: e.checked_with ?? [],
+    checks: e.checks,
+    changes: e.blocks!.map((b) => {
+      const by = moved(b.room)
+      return { ...b, from: b.from + (by ?? 0), to: b.to + (by ?? 0), fits_official_now: by !== null }
+    }),
+    apply: APPLY,
+    download: {
+      url: fileUrl(origin, file),
+      name: file.name,
+      time: file.time,
+      frames: file.frames,
+      includes: e.with ?? [],
+      replayed: file.replayed,
+      needs: file.needs,
+    },
+    compare,
+  }
+}
+
+/** Every way one room was ever played: the official version today, ours, and older official ones. */
+export function ways(
+  room: string,
+  e: Brief & Detail,
+  o: Official,
+  ours: Ours | undefined,
+  tracks: Track[],
+): Way[] {
+  const { h, v } = o.history
+  const routeOf = (text: string) => {
+    const sha = text.split('-')[0]
+    const n = tracks.find((t) => t.sha === sha)?.labels[room]
+    return n === undefined ? undefined : `${sha}/${n}`
+  }
+  /** The same keys can be in many versions: the first one tells who did it, the shown one is drawn. */
+  type Seen = { hash: string; first: number; shown: number }
+  const seen = new Map<string, Seen>()
+  v.forEach(([, , , , , list, text], i) => {
+    const hash = list.map((k) => roomOf(h[k])).find(([id]) => id === room)?.[1]
+    if (hash === undefined) return
+    const way = seen.get(hash)
+    if (!way) seen.set(hash, { hash, first: i, shown: i })
+    else if (routeOf(text) || !routeOf(v[way.shown][6])) way.shown = i
+  })
+  const out: Way[] = []
+  const official = (id: string, name: string, short: string, way: Seen, lines?: Way['lines']) => {
+    const [date, by, , commit] = v[way.first]
+    const [, , , shown, , , text] = v[way.shown]
+    out.push({
+      id,
+      name,
+      short,
+      source: 'official',
+      text: shown,
+      hash: way.hash,
+      lines,
+      commit,
+      date: date.slice(0, 10),
+      by,
+      route: routeOf(text),
+    })
+  }
+  const today = o.now.rooms.find(([id]) => id === room)
+  const before = new Map(e.before).get(room)
+  const now = today && seen.get(today[1])
+  if (now) official('official', '官方版（现在的）', '官方版', now, [today[2], today[3], today[4]])
+  if (before !== undefined && before !== today?.[1] && seen.has(before)) {
+    const short = `官方版 ${e.base.date.slice(5)}`
+    official('base', short + '（底稿）', short, seen.get(before)!, e.places[room])
+  }
+  if (e.status !== 'lead') {
+    const after = new Map(e.after).get(room)
+    const mine = new Map(ours?.rooms).get(room)
+    // Our file no longer has the change once it was built on an official version with one of its own.
+    const kept = mine !== undefined && !(mine === today?.[1] && after !== mine)
+    const add = (name: string, text: string, hash: string) =>
+      out.push({ id: 'new', name, short: name, source: 'atelier', text, hash, route: routeOf(text) })
+    if (kept) add('收录版', ours!.sha.slice(0, 12), mine)
+    else if (e.download && after !== undefined) add('这处的改法', e.download.sha.slice(0, 12), after)
+  }
+  const older = [...seen.values()]
+    .filter((way) => way.hash !== today?.[1] && way.hash !== before)
+    .sort((a, b) => b.first - a.first)
+  const names = new Set<string>()
+  const days = new Map<string, number>()
+  let plain = 0
+  for (const way of older) {
+    // All that can be drawn, and the last few of the rest.
+    if (!routeOf(v[way.shown][6]) && ++plain > 6) continue
+    const date = v[way.first][0].slice(0, 10)
+    const nth = (days.get(date) ?? 0) + 1
+    days.set(date, nth)
+    const month = date.slice(0, 7)
+    const when = !names.has(month) ? month : nth === 1 || !names.has(date) ? date : `${date}（${nth}）`
+    names.add(when)
+    const id = 'y' + date.replaceAll('-', '').slice(2) + (nth > 1 ? `n${nth}` : '')
+    official(id, `旧版 ${when}`, `${when} 旧版`, way)
+  }
+  return out
+}
