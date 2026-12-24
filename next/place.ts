@@ -1,0 +1,229 @@
+// One place: what to do with it, and its rooms side by side.
+import { get, type Page } from './api.js'
+import { mount, type Compared, type Options } from './compare.js'
+import { pad } from './keys.js'
+import {
+  $,
+  INDEX,
+  REPOSITORY,
+  byId,
+  date,
+  day,
+  esc,
+  ext,
+  here,
+  how,
+  link,
+  moment,
+  name,
+  partOf,
+  rev,
+  room,
+  roomList,
+  saves,
+  signed,
+  slug,
+  status,
+  tone,
+  type Html,
+} from './parts.js'
+
+/** What the copy buttons of the page hold. */
+export let copies: string[] = []
+let comparer: ReturnType<typeof mount> | null = null
+/** A page has one comparison. A new one takes the place of the last. */
+export function compare(rooms: Compared[], options: Options) {
+  clear()
+  comparer = mount($('#cmp'), rooms, options)
+}
+export function clear() {
+  comparer?.destroy()
+  comparer = null
+}
+type Change = NonNullable<Page['changes']>[number]
+const span = (c: Change) => (c.from === c.to ? `第 ${c.from} 行` : `第 ${c.from}–${c.to} 行`)
+/** A page as the server sends it, or one that is not public yet: its new keys come with it. */
+type Place = Omit<Page, 'compare'> & { compare: Compared[] }
+function alertOf(e: Place) {
+  const o = e.official
+  if (o.state === 'unchanged') return ''
+  const who = o.commit ? day(o.date!) + (o.by ? `（${signed(o.by)}）` : ' ') : ''
+  if (o.state === 'already_has_it')
+    return `<p class="alert has"><b>官方已有。</b>${
+      o.same_inputs
+        ? `官方版 ${who}已经改成一样的按键，不用再套。`
+        : o.same_find
+          ? `官方版 ${who}用另一种按键做出了同样的 ${e.frames} 帧，不用再套。`
+          : `官方版 ${who}在这间房自己也省了 ${o.frames} 帧，走法和这里不一样。两种能不能叠起来，还没试过。`
+    }</p>`
+  return `<p class="alert"><b>底稿变了。</b>官方版 ${who}改过这间房${
+    o.frames && o.frames > 0 ? `，省了 ${o.frames} 帧` : '，没有省帧'
+  }。${
+    e.status === 'lead'
+      ? '下面是照旧版写的，差多少要重新量。'
+      : '下面是照旧版改的，不能直接替换，要重新对一遍。'
+  }</p>`
+}
+/** What to do with a change: copy the keys, or download a file with it put in. */
+function use(e: Place, own: boolean) {
+  const changes = e.changes!
+  const file = e.download!
+  const others = file.includes
+  const fits = e.official.state === 'unchanged'
+  const several = <K extends 'file' | 'room'>(k: K) => new Set(changes.map((c) => c[k])).size > 1
+  const total = e.frames + others.reduce((n, id) => n + (byId(id)?.frames ?? 0), 0)
+  copies = changes.map((c) => c.new.map(pad).join('\n') + '\n')
+  const alone = () => {
+    if (e.official.state === 'already_has_it')
+      return '<b>不用再套，官方已有。</b>想看这种走法，可以在旧版上换。'
+    if (!fits) return '<b>不能直接套，底稿变了。</b>可以先在旧版上看。'
+    if (e.sender && !file.replayed)
+      return `<b>还没过实机。</b>照交的人的计时，套上以后整章快 ${e.frames} 帧。`
+    if (e.alone)
+      return `<b>能单独用</b>，${e.alone_note ? esc(e.alone_note) : `套上以后整章快 ${e.frames} 帧`}。`
+    if (e.alone === false)
+      return `<b>不能单独用。</b>要和 ${others.map(link).join('、')} 一起套，整章快 ${total} 帧。`
+    return `<b>没单独试过。</b>${e.checked_with!.length ? `实机验的是和 ${e.checked_with!.map(link).join('、')} 一起。` : ''}`
+  }
+  const at = (c: Change) =>
+    `${several('room') ? esc(c.room) + '，' : ''}${several('file') ? esc(c.file) + ' ' : ''}${span(c)}`
+  const download = (first: boolean) =>
+    `<a class="btn${first ? ' main' : ''}" href="${esc(here(file.url))}" download>下载改好的 ${e.chapter}.tas</a>`
+  const old = fits ? '' : '照旧版算，'
+  const [one] = changes
+  const gone = (c: Change) => `<code>${esc(c.old.join(' / '))}</code>`
+  const [do_, steps] =
+    changes.length > 1
+      ? [
+          download(false),
+          `<p>${old}官方版${several('file') ? '' : ` ${one.file} `}里要换 ${changes.length} 段：</p><ol>${changes
+            .map(
+              (c, i) =>
+                `<li><span>${at(c)}${c.new.length ? `，换成 ${c.new.length} 行` : `，删掉（${gone(c)}）`}</span>${
+                  c.new.length
+                    ? `<button data-copy="${i}" aria-label="复制新按键，${at(c)}">复制新按键</button>`
+                    : ''
+                }</li>`,
+            )
+            .join('')}</ol>`,
+        ]
+      : one.new.length
+        ? [
+            `<button${fits ? ' class="main"' : ''} data-copy="0">复制新按键（${one.new.length} 行）</button>${download(false)}`,
+            `<p>${old}打开官方版 ${one.file}，把${span(one)}（${one.old.length} 行）换成复制的这些。</p>`,
+          ]
+        : [
+            download(true),
+            `<p>或者自己改：${old}打开官方版 ${one.file}，删掉${span(one)}（${gone(one)}）。</p>`,
+          ]
+  const ran = file.replayed
+    ? { game: '在真实游戏里从头跑到尾过', simulator: '在模拟器里从头放到尾过，还没单独上实机' }[file.replayed]
+    : e.sender
+      ? '计时是交的人写的'
+      : '还没跑过，时间是照算的'
+  const what = [
+    `下载的整份${others.length ? `里 ${others.length + 1} 处都套好了` : '只改了这一处'}，${ran}：${file.time}（${file.frames} 帧）。`,
+    e.base.current ? '' : `用的是 ${day(e.base.date)} 的官方版，没有官方后来的改动。`,
+    file.needs.length ? `要和官方的 ${file.needs.join('、')} 放在一起。` : '',
+  ].join('')
+  return card(
+    fits && e.alone !== false ? tone(e) : 'out',
+    '拿去用',
+    alone(),
+    do_,
+    `${fits && !e.alone && e.alone_note ? `<p>${esc(e.alone_note)}。</p>` : ''}${steps}<p class="sub">${what}</p>
+<p class="sub" role="status" id="did"></p>`,
+    e,
+    own,
+  )
+}
+/** What matters first, with its buttons beside it. Then how to go about it, and where it comes from. */
+function card(
+  color: string,
+  label: string,
+  first: string,
+  buttons: string,
+  more: string,
+  e: Place,
+  own: boolean,
+) {
+  const lines = (e.official_lines ?? []).map((q) => {
+    const url = `${REPOSITORY}/blob/HEAD/${q.file}#L${q.from}-L${q.to}`
+    return `${esc(q.room)}：${ext(url, `${q.file} 第 ${q.from}–${q.to} 行`)}`
+  })
+  const lead = e.status === 'lead'
+  const facts = [
+    ['状态', status(e.status) + (lead ? '，还没做成' : '')],
+    ['谁', esc(e.by.join('、'))],
+    ...(e.sender && e.sender !== e.by[0] ? [['交的人', esc(e.sender)]] : []),
+    ...(own ? [] : [['上传时间', moment(e.uploaded)]]),
+    [
+      '改自',
+      `${ext(e.base.url, `官方版 ${e.base.file}`)}，${date(e.base.date)}${e.base.by ? `（${esc(e.base.by)}）` : ''}`,
+    ],
+    ...(e.flag ? [['位置', `${esc(e.flag)}附近`]] : []),
+    ...(lines.length ? [['在哪几行', lines.join('，')]] : []),
+    ...(e.video && /^https?:/.test(e.video)
+      ? [
+          [
+            '录像',
+            `<a href="${esc(e.video)}" target="_blank" rel="noopener nofollow ugc">${esc(new URL(e.video).hostname)}</a>`,
+          ],
+        ]
+      : []),
+    ...(own ? [] : [['给 AI', `<a href="${esc(here(e.json))}">同样的内容，JSON</a>`]]),
+  ]
+  return `<section class="use" data-s="${color}" aria-label="${label}"><div class="ok"><p>${first}</p><div class="do">${buttons}</div></div>
+<div class="more">${more}</div>
+<dl class="facts">${facts.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl></section>`
+}
+type View = { a?: string; b?: string; at?: string; pick?: (address: string) => void }
+export const place = async (id: string, crumb: string, view: View) =>
+  placeOf(await get<Page>(`${id}.json${rev()}`), crumb, view)
+/** `top`: what stands above a page that is not public, for the one who sent it or has to decide. */
+export function placeOf(e: Place, crumb: string, view: View = {}, top?: string): Html {
+  const own = top !== undefined
+  const lead = e.status === 'lead'
+  const drawn = e.compare.some((r) => r.map && r.versions.filter((v) => v.route).length > 1)
+  const others = [...new Set(e.compare.flatMap((r) => r.others))]
+  const missing = () => {
+    const more = [e.gap && `<b>${esc(e.gap)}。</b>`, e.frames && `补上以后可能省 ${e.frames}f。`]
+    return card(
+      'lead',
+      '还差多少',
+      more.filter(Boolean).join('') || '还差多少没写。',
+      own ? '' : `<a class="btn" href="#submit">做出来了，${INDEX.desk ? '交上来' : '先拿来比一比'}</a>`,
+      `${e.detail ? `<p>${esc(e.detail)}</p>` : ''}${e.sure ? `<p>${esc(e.sure)}</p>` : ''}`,
+      e,
+      own,
+    )
+  }
+  const near = others.map(link).join('、')
+  const also = e.sender
+    ? `这间房还收过别的改法：${near}。`
+    : `收录版在这间房还有${others.length > 1 ? '几' : '另一'}处改动：${near}。下面的收录版里都有，画面从这一处开始放。`
+  return {
+    title: name(e),
+    head: `${crumb}
+<h1 class="place" tabindex="-1"><b>${e.chapter}</b> ${roomList(e.rooms)}${partOf(e)}${saves(e)}</h1>
+<p class="say">${how(e)}${/[！？!?]$/.test(e.how) ? '' : '。'}</p>`,
+    html: `<article>${top ?? ''}${alertOf(e)}${lead ? missing() : use(e, own)}
+${e.tried?.length ? `<h2>试过什么</h2><ul class="tried">${e.tried.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+<h2>${lead ? '官方版现在怎么走' : drawn ? '两条路线' : '新旧按键'}</h2>
+${others.length && !lead ? `<p class="sub">${also}</p>` : ''}<div id="cmp"></div>
+${own ? '' : `<p class="next"><a class="btn" href="#c-${e.chapter.toLowerCase()}">${e.chapter} 的其他优化点</a></p>`}</article>`,
+    after() {
+      compare(e.compare, {
+        chapter: e.chapter,
+        base: e.base.date,
+        room: e.compare.find((r) => slug(r.room) === view.at)?.room,
+        a: view.a,
+        b: view.b,
+        onPick(a, b, at) {
+          const where = e.compare.length > 1 && at !== e.compare[0].room ? '-at-' + slug(at) : ''
+          view.pick?.(`#${e.id}-vs-${a}-${b}${where}`)
+        },
+      })
+    },
+  }
+}

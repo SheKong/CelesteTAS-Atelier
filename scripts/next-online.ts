@@ -1,6 +1,7 @@
 // The database the public site uses. Its password stays with the site: this computer gets an account of
-// its own, which can read the old tables and write only the new ones. Before a write both are copied
-// here and the copy is restored once, to know that it works.
+// its own, which can read the old tables and write only the new ones. What visitors sent in it can read
+// and move along, no more. Before a write all of it is copied here and the copy is restored once, to know
+// that it works.
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -9,6 +10,7 @@ import pg from 'pg'
 import { DB, pool, tables, type Table } from '../server/store.js'
 import { backup, restore } from './bundle.js'
 import { Refused } from './next-build.js'
+import { hasDesk } from './next-desk.js'
 import { local } from './local.js'
 
 const ACCOUNT = 'atelier_sync'
@@ -41,7 +43,10 @@ grant usage on schema atelier, atelier_next to ${ACCOUNT};
 grant select on all tables in schema atelier to ${ACCOUNT};
 grant select, insert, update, delete on all tables in schema atelier_next to ${ACCOUNT};
 
--- 3. What came of it. old_tables is 16 and can_write_old is 0.
+-- 3. What visitors send in. This comes after the account, because it also says what that may do here.
+${beside('../migrations/003-desk.sql').trim()}
+
+-- 4. What came of it. old_tables is 16 and can_write_old is 0.
 select count(*) filter (where schemaname='atelier') as old_tables,
   count(*) filter (where schemaname='atelier' and
     has_table_privilege('${ACCOUNT}', schemaname||'.'||tablename, 'insert,update,delete,truncate')) as can_write_old,
@@ -133,49 +138,54 @@ const lines = (dir: string) =>
       ]),
   )
 
-/** The tables of the new site, each before the ones that point to it. */
+/** The tables of the new site, each before the ones that point to it, and those with what visitors sent in.
+ *  Each part has a folder in the backup, and its schema is called after it. */
 const NEW = {
-  state: '状态',
-  official: '官方历史',
-  chapters: '各章',
-  entries: '优化点',
-  files: '.tas 文件',
-  tracks: '路线',
-  track_rooms: '路线，按房间',
-  maps: '房间图',
-  syncs: '同步记录',
+  next: {
+    state: '状态',
+    official: '官方历史',
+    chapters: '各章',
+    entries: '优化点',
+    files: '.tas 文件',
+    tracks: '路线',
+    track_rooms: '路线，按房间',
+    maps: '房间图',
+    syncs: '同步记录',
+  } as Record<string, string>,
+  desk: { state: '总开关', submissions: '交来的东西' } as Record<string, string>,
 }
-const NEW_TABLES = Object.keys(NEW) as (keyof typeof NEW)[]
-const fileOf = (dir: string, table: string) => join(dir, 'next', table + '.jsonl.gz')
+type Part = keyof typeof NEW
+const fileOf = (dir: string, part: Part, table: string) => join(dir, part, table + '.jsonl.gz')
 /** Every row of a new table, the way the database writes it as JSON. */
-async function rowsOf(sql: pg.PoolClient, table: string): Promise<string[]> {
+async function rowsOf(sql: pg.PoolClient, part: Part, table: string): Promise<string[]> {
   await sql.query("set local timezone='UTC'")
-  const { rows } = await sql.query(`select row_to_json(t)::text as line from atelier_next.${table} t`)
+  const { rows } = await sql.query(`select row_to_json(t)::text as line from atelier_${part}.${table} t`)
   return rows.map((r) => r.line).sort()
 }
-const saved = (dir: string, table: string) =>
-  gunzipSync(readFileSync(fileOf(dir, table)))
+const saved = (dir: string, part: Part, table: string) =>
+  gunzipSync(readFileSync(fileOf(dir, part, table)))
     .toString()
     .split('\n')
     .filter(Boolean)
 
-/** Makes the new tables what they were in that backup. */
-export async function putBack(db: pg.Pool, dir: string) {
-  const all = NEW_TABLES.map((table) => ({ table, rows: saved(dir, table) }))
+/** Makes the tables of one part what they were in that backup. The other part is not touched. */
+export async function putBack(db: pg.Pool, dir: string, part: Part = 'next') {
+  const all = Object.keys(NEW[part]).map((table) => ({ table, rows: saved(dir, part, table) }))
   const sql = await db.connect()
   try {
     await sql.query('begin')
     const { rev } = (await sql.query('select rev from atelier_next.state for update')).rows[0]
-    for (const { table } of [...all].reverse()) await sql.query(`delete from atelier_next.${table}`)
+    for (const { table } of [...all].reverse()) await sql.query(`delete from atelier_${part}.${table}`)
     for (const { table, rows } of all)
       for (let i = 0; i < rows.length; i += 500)
         await sql.query(
-          `insert into atelier_next.${table} overriding system value
-           select * from json_populate_recordset(null::atelier_next.${table},$1::json)`,
+          `insert into atelier_${part}.${table} overriding system value
+           select * from json_populate_recordset(null::atelier_${part}.${table},$1::json)`,
           [`[${rows.slice(i, i + 500).join(',')}]`],
         )
     // The number of a state is never used twice: pages are kept under it.
-    if (rev) await sql.query('update atelier_next.state set rev=greatest(rev,$1::int)+1', [rev])
+    if (rev || part === 'desk')
+      await sql.query('update atelier_next.state set rev=greatest(rev,$1::int)+1', [rev])
     await sql.query('commit')
   } catch (e) {
     await sql.query('rollback')
@@ -183,7 +193,7 @@ export async function putBack(db: pg.Pool, dir: string) {
   } finally {
     sql.release()
   }
-  return all.map(({ table, rows }) => `  ${NEW[table]}：${rows.length}`)
+  return all.map(({ table, rows }) => `  ${NEW[part][table]}：${rows.length}`)
 }
 
 /** Copies the tables to a new folder here, restores the copy into an empty database and compares. */
@@ -196,13 +206,17 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
   }
   const [there, fresh] = await new DB(db).tx(false, async (d, sql) => {
     backup(d, dir)
-    mkdirSync(join(dir, 'next'))
-    for (const table of NEW_TABLES)
-      writeFileSync(fileOf(dir, table), gzipSync((await rowsOf(sql, table)).join('\n')), { mode: 0o600 })
-    return [
-      (await count(sql, 'atelier', [...tables])) as { t: Table; n: number }[],
-      (await count(sql, 'atelier_next', NEW_TABLES)) as { t: keyof typeof NEW; n: number }[],
-    ] as const
+    const fresh: [part: Part, tables: { t: string; n: number }[]][] = []
+    for (const part of ['next', ...((await hasDesk(sql)) ? ['desk'] : [])] as Part[]) {
+      const names = Object.keys(NEW[part])
+      mkdirSync(join(dir, part))
+      for (const table of names) {
+        const rows = await rowsOf(sql, part, table)
+        writeFileSync(fileOf(dir, part, table), gzipSync(rows.join('\n')), { mode: 0o600 })
+      }
+      fresh.push([part, await count(sql, 'atelier_' + part, names)])
+    }
+    return [(await count(sql, 'atelier', [...tables])) as { t: Table; n: number }[], fresh] as const
   })
   say(`备份好了：${dir}`)
   const again = dir + '-restored'
@@ -221,15 +235,18 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
       say(`  ${same ? '✓' : '✗'} ${NAMES[t] ?? t}：线上 ${n}，备份 ${a.length}，恢复后 ${b.length}`)
     }
     say('新表：')
-    await putBack(env.db.pool, dir)
-    await env.db.tx(false, async (_, sql) => {
-      for (const { t, n } of fresh) {
-        const [a, b] = [saved(dir, t), await rowsOf(sql, t)]
-        const same = a.length === n && a.join('\n') === b.join('\n')
-        if (!same) wrong.push(t)
-        say(`  ${same ? '✓' : '✗'} ${NEW[t]}：线上 ${n}，备份 ${a.length}，恢复后 ${b.length}`)
-      }
-    })
+    for (const [part, names] of fresh) {
+      await putBack(env.db.pool, dir, part)
+      await env.db.tx(false, async (_, sql) => {
+        for (const { t, n } of names) {
+          const [a, b] = [saved(dir, part, t), await rowsOf(sql, part, t)]
+          const same = a.length === n && a.join('\n') === b.join('\n')
+          if (!same) wrong.push(`atelier_${part}.${t}`)
+          say(`  ${same ? '✓' : '✗'} ${NEW[part][t]}：线上 ${n}，备份 ${a.length}，恢复后 ${b.length}`)
+        }
+      })
+    }
+    if (fresh.length < 2) say('  线上还没有交稿的表，跳过。')
     if (wrong.length) throw new Refused(`恢复出来的和线上的对不上：${wrong.join('、')}`)
   } finally {
     await env.stop()
@@ -237,6 +254,6 @@ export async function keep(db: pg.Pool, folder: string, say: (s: string) => void
   }
   say('在这台电脑的空库里恢复过一次，逐行都一样。')
   say('登录凭证、限流计数、请求和报错记录不在里面，它们会自己过期。')
-  say('备份里有真实用户的编号，别发给别人，也别放进仓库。')
+  say('备份里有真实用户的编号和没公开的稿件，别发给别人，也别放进仓库。')
   return dir
 }

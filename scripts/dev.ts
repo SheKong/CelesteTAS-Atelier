@@ -1,11 +1,12 @@
 import { createServer } from 'vite'
 import { getRequestListener } from '@hono/node-server'
 import { makeApp } from '../server/http.js'
-import { local } from './local.js'
-import { seed, users } from './fixtures.js'
+import { PORT, local } from './local.js'
+import { people, seed, users } from './fixtures.js'
 const port = Number(process.env.PORT || 5173)
-const { db } = await local(55671, true)
+const { db } = await local(PORT, true)
 await db.tx(true, seed)
+await db.tx(true, people)
 const app = makeApp(db, `http://127.0.0.1:${port}`, users)
 const listener = getRequestListener(app.fetch, { overrideGlobalObjects: false })
 const server = await createServer({

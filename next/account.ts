@@ -1,0 +1,388 @@
+// Signing in, signing up, the account, and the corner of the header that says who is signed in. A password
+// or a recovery code is only ever on the page: not in an address, not in storage, not in a log.
+import { ME, Refused, ask, whoami } from './ask.js'
+import { LIMITS } from './desk.js'
+import { $, INDEX, did, esc, type Html } from './parts.js'
+
+/* ---------- where it goes on afterwards ---------- */
+const DOOR = /^#(?:login|register|recover)\b/
+let back = '#home'
+/** The page that is open. It is where somebody goes back to who signs in next. */
+export function passing(h: string) {
+  if (!DOOR.test(h)) back = h
+}
+/** To the page to sign in, and from there back to `to`. */
+export function signIn(to = location.hash || '#home') {
+  passing(to)
+  location.hash = '#login'
+}
+/** Shows the page that is open once more, from its top, or another one in its place in the history. */
+let open = (_to?: string) => {}
+export const wire = (show: (to?: string) => void) => {
+  open = show
+}
+/** Pages that ask for it show the form at their own address. */
+const goOn = () => open(DOOR.test(location.hash) ? back : undefined)
+
+/* ---------- the corner at the top right ---------- */
+let asked = false
+/** Who is signed in, and how much waits for them. What they just did may have changed that, so the server is
+ *  asked again, unless `anew` is false. */
+export async function header(anew = true) {
+  $('#trial').textContent = INDEX.desk ? '' : '，只能看，还不能交'
+  if (INDEX.desk && anew) {
+    await whoami()
+    asked = true
+  }
+  const a = $<HTMLAnchorElement>('#who')
+  a.hidden = !INDEX.desk || !asked
+  if (a.hidden) return
+  const me = ME?.signed_in ? ME : null
+  const { returned = 0, waiting = 0 } = me && !me.suspended ? me : {}
+  const say = [returned && `${returned} 条被退回`, waiting && `${waiting} 条等着审`].filter(Boolean)
+  const todo = say.length
+    ? `<i aria-hidden="true">${returned + waiting}</i><span class="vh">，${say.join('，')}</span>`
+    : ''
+  a.href = me ? '#me' : '#login'
+  a.innerHTML = me ? `<b>${esc(me.name)}</b>${todo}` : '登录'
+  a.setAttribute('aria-current', me && location.hash === '#me' ? 'page' : 'false')
+}
+
+/* ---------- forms ---------- */
+type Values = Record<string, string>
+const LETTERS = '只能用文字、数字、_ 和 -'
+const [SHORTEST, LONGEST] = LIMITS.name
+const long = (s: string) => [...s].length
+/** What is wrong with a field, before anything is sent. The server has the same rules. */
+const WRONG: Record<string, (value: string, all: Values) => string | false> = {
+  username: (v) =>
+    !/^[\p{L}\p{N}_-]{3,32}$/u.test(v.trim().normalize('NFKC').toLowerCase()) &&
+    `用户名要 3 到 32 个字，${LETTERS}。`,
+  current: (v) => !v && '密码没填。',
+  password: (v) => {
+    if (!v.trim()) return '密码没填。'
+    if (v.length > 256) return '密码最长 256 位。'
+    return long(v) < 12 && `密码至少 12 位，现在是 ${long(v)} 位。`
+  },
+  again: (v, all) => v !== all.password && '两遍不一样。',
+  recovery_code: (v) => !v.trim() && '恢复码没填。',
+  name: (v, all) => {
+    const name = v.trim().normalize('NFKC')
+    if (!name && 'again' in all) return false // signing up: the site makes one up
+    const fine = /^[\p{L}\p{N}_-]+$/u.test(name) && long(name) >= SHORTEST && long(name) <= LONGEST
+    return !fine && `名字要 ${SHORTEST} 到 ${LONGEST} 个字，${LETTERS}。`
+  },
+}
+const AUTOCOMPLETE = {
+  username: 'username',
+  current: 'current-password',
+  password: 'new-password',
+  again: 'new-password',
+  recovery_code: 'off',
+  name: 'nickname',
+}
+/** Taken along from one form to the next. */
+let username = ''
+function field(name: keyof typeof AUTOCOMPLETE, label: string, hint = '', value = '') {
+  const auto = AUTOCOMPLETE[name]
+  const secret = auto.endsWith('password')
+  const input = `<input id="f-${name}" name="${name}" autocomplete="${auto}" autocapitalize="none" spellcheck="false" aria-describedby="h-${name} e-${name}" ${secret ? 'type="password"' : `value="${esc(value)}"`}>`
+  return `<div class="fld"><label for="f-${name}">${label}</label><p class="sub" id="h-${name}">${hint}</p>
+${secret ? `<div class="pw">${input}<button type="button"><span>显示</span><span class="vh">密码</span></button></div>` : input}
+<p class="err" id="e-${name}" role="alert"></p></div>`
+}
+/** Without `post` a browser that sends it by itself would write the password into the address. */
+const form = (id: string, fields: string[], button: string, beside = '', above = '') =>
+  `<form class="form acc" id="${id}" method="post" novalidate><div class="fs${fields.length > 2 ? ' pairs' : ''}">${fields.join('')}</div>${above}<p class="err whole" role="alert"></p>
+<p class="do"><button class="main">${button}</button>${beside}</p></form>`
+/** `send` gets what was typed, and says true when the form stays. `means`: what a code of the server says
+ *  in this form, and under which field. */
+function onSend(
+  id: string,
+  send: (all: Values) => Promise<unknown>,
+  means: Record<string, [field: string, say: string]> = {},
+) {
+  const f = $<HTMLFormElement>('#' + id)
+  const button = f.querySelector<HTMLButtonElement>('.main')!
+  const label = button.textContent!
+  const input = (name = '') => f.querySelector<HTMLInputElement>(`input[name="${name}"]`)
+  const say = (text: string, name?: string) => {
+    input(name)?.setAttribute('aria-invalid', String(!!text))
+    f.querySelector(input(name) ? '#e-' + name : '.whole')!.textContent = text
+  }
+  const show = (b: Element, open: boolean) => {
+    b.firstElementChild!.textContent = open ? '隐藏' : '显示'
+    ;(b.previousElementSibling as HTMLInputElement).type = open ? 'text' : 'password'
+  }
+  f.onclick = (e) => {
+    const b = (e.target as Element).closest('.pw button')
+    if (b) show(b, b.firstElementChild!.textContent === '显示')
+  }
+  f.oninput = (e) => {
+    const { name, value } = e.target as HTMLInputElement
+    if (name === 'username') username = value
+    say('', name)
+  }
+  f.onsubmit = async (e) => {
+    e.preventDefault()
+    if (button.disabled) return
+    const all = Object.fromEntries(new FormData(f)) as Values
+    say('')
+    did('')
+    const wrong = Object.keys(all).filter((name) => {
+      const text = WRONG[name]?.(all[name], all) || ''
+      say(text, name)
+      return text
+    })
+    if (wrong.length) return input(wrong[0])!.focus()
+    // As plain text a browser would remember them.
+    for (const b of f.querySelectorAll('.pw button')) show(b, false)
+    button.disabled = true
+    button.textContent = `正在${label}…`
+    const free = () => {
+      button.disabled = false
+      button.textContent = label
+    }
+    try {
+      if (!(await send(all))) return
+      free()
+      button.focus()
+    } catch (e) {
+      free()
+      if (!(e instanceof Refused)) throw e
+      if (e.status === 401) void header()
+      const [name, text] = means[e.code] ?? [e.field, e.say]
+      say(text, name)
+      ;(input(name) ?? button).focus()
+    }
+  }
+}
+const password = (mode: string, all: Values) =>
+  ask<{ recovery_code: string }>('/api/auth/password', { mode, ...all })
+
+/* ---------- the recovery code ---------- */
+/** The page with a code that was just handed out. Nobody can show it again, so it stands before every other
+ *  page until the reader says that the code is kept. */
+export let unsaved: (() => Html) | null = null
+function handOut(code: string, title: string, say: string, user = '') {
+  unsaved = () => ({
+    title,
+    head: `<h1 tabindex="-1">${title}</h1><p>${say}</p>`,
+    html: `<section class="form acc"><h2>先存好恢复码</h2>
+<p><b>只显示这一次。</b>忘了密码，只能靠它换新的。找回时还要填用户名${user && `（<b>${esc(user)}</b>）`}，一起存好。</p>
+<p class="code" id="code">${esc(code)}</p>
+<p class="do"><button class="main" data-copytext="#code">复制恢复码</button><button id="kept">存好了</button><span class="sub" role="status" id="did"></span></p></section>`,
+    after() {
+      $('#kept').onclick = () => {
+        unsaved = onbeforeunload = null
+        goOn()
+      }
+    },
+  })
+  onbeforeunload = (e) => e.preventDefault()
+  username = ''
+  open()
+}
+
+/* ---------- the pages ---------- */
+const already = (name: string): Html => ({
+  title: '登录',
+  head: `<h1 tabindex="-1">已经登录了</h1><p>现在是 <b>${esc(name)}</b>。要换账号，先在账号页退出。</p>`,
+  html: `<p class="do"><a class="btn main" href="${esc(back)}">${back === '#home' ? '去首页' : '回刚才那一页'}</a><a class="btn" href="#me">账号</a></p>`,
+})
+const FAILED = new Map([
+  ['cancelled', '在 Discord 那边取消了，没有登录。'],
+  ['state_mismatch', '等太久了，或者开了两个登录窗口。再点一次。'],
+])
+/** `why` and `to` come from the address: why it did not work with Discord, and the page to go back to. */
+export async function login(why?: string, to?: string): Promise<Html> {
+  if (to) passing('#' + to)
+  const me = await whoami(true)
+  if (!me) throw Error('no answer')
+  if (me.signed_in) return already(me.name)
+  const failed = FAILED.get(why!) ?? 'Discord 登录现在用不了。过一会儿再试，或者用用户名和密码。'
+  const discord = `<section class="form acc"><p class="do"><a class="btn main" href="/api/next/login?to=${encodeURIComponent(back.slice(1))}">用 Discord 登录</a></p>
+<p class="sub">第一次用会新建一个号，只存你的 Discord 编号的哈希，不存用户名和邮箱。已经有用户名和密码的，还是用用户名登录，不然会变成两个号，得去<a href="/me">旧首页的账号页</a>合并。</p></section>`
+  const example = (t: { id: string; is: string }) =>
+    `<button data-try="${esc(t.id)}">${esc(t.id)} <small>${t.is === 'reviewer' ? '审核员' : '普通用户'}</small></button>`
+  return {
+    title: '登录',
+    head: `<h1 tabindex="-1">登录</h1><p>登录以后才能交东西，旧首页的账号直接能用。只是看，不用登录。</p>`,
+    html: `${why ? `<p class="alert" role="alert">${failed}</p>` : ''}<div class="doors">${me.discord ? discord : ''}
+${form(
+  'login',
+  [field('username', '用户名', '', username), field('current', '密码')],
+  '登录',
+  '<a href="#register">注册一个</a><a href="#recover">忘了密码</a>',
+)}
+${me.try ? `<section class="form acc"><h2>示例身份</h2><p class="sub">只在这台电脑上有。</p><p class="do">${me.try.map(example).join('')}</p></section>` : ''}</div>`,
+    after() {
+      const enter = async () => {
+        username = ''
+        await header()
+        goOn()
+      }
+      onSend(
+        'login',
+        async ({ username, current }) => {
+          await password('login', { username, password: current })
+          await enter()
+        },
+        { BAD_CREDENTIALS: ['current', '用户名或者密码不对。'] },
+      )
+      if (import.meta.env.DEV)
+        for (const b of document.querySelectorAll<HTMLElement>('[data-try]'))
+          b.onclick = () => ask('/api/auth/local', { id: b.dataset.try }).then(enter)
+    },
+  }
+}
+export async function register(): Promise<Html> {
+  const me = await whoami()
+  if (me?.signed_in) return already(me.name)
+  return {
+    title: '注册',
+    head: `<h1 tabindex="-1">注册</h1><p>不用邮箱，有用户名和密码就行。</p>`,
+    html: form(
+      'register',
+      [
+        field('username', '用户名', `只用来登录，别人看不到。3 到 32 个字，${LETTERS}。`, username),
+        field(
+          'name',
+          '别人看到的名字',
+          '写在你交的东西上，以后也能改。最好别和用户名一样。空着就由网站编一个。',
+        ),
+        field('password', '密码', '至少 12 位。'),
+        field('again', '再输一遍'),
+      ],
+      '注册',
+      '<a href="#login">已经有了，去登录</a>',
+      '<p class="note"><b>存了什么。</b>名字、注册时间和交的东西照原样存。用户名、恢复码和 IP 只存哈希，IP 只用来限次数。密码加盐用 scrypt 算过再存。不存邮箱。交的东西撤回以后从库里删掉，备份里还会留一阵。现在还不能自己注销账号。</p>',
+    ),
+    after() {
+      onSend(
+        'register',
+        async ({ username, password: secret, name }) => {
+          const { recovery_code } = await password('register', { username, password: secret })
+          const failed = !name.trim()
+            ? '名字空着'
+            : await ask('me', { name }).then(
+                () => '',
+                (e: Refused) => (e.code === 'NAME_TAKEN' ? `“${name}”这个名字有人用了` : '名字没有改成'),
+              )
+          await header()
+          const now = `<b>${esc(ME?.signed_in ? ME.name : name)}</b>`
+          const say = failed ? `${esc(failed)}，先叫 ${now}，去账号页能改。` : `别人看到的名字是 ${now}。`
+          handOut(recovery_code, '注册好了', say, username)
+        },
+        { LOGIN_UNAVAILABLE: ['username', '这个用户名有人用了，换一个。'] },
+      )
+    },
+  }
+}
+export async function recover(): Promise<Html> {
+  const me = await whoami()
+  if (me?.signed_in) return already(me.name)
+  return {
+    title: '找回密码',
+    head: `<h1 tabindex="-1">找回密码</h1><p>要用恢复码：注册时给的，改过密码就用最近一次给的那个。</p>`,
+    html: form(
+      'recover',
+      [
+        field('username', '用户名', '', username),
+        field('recovery_code', '恢复码'),
+        field('password', '新密码', '至少 12 位。'),
+        field('again', '再输一遍'),
+      ],
+      '换密码',
+      '<a href="#login">想起来了，去登录</a>',
+    ),
+    after() {
+      onSend(
+        'recover',
+        async ({ username, recovery_code: old, password: secret }) => {
+          const { recovery_code } = await password('recover', {
+            username,
+            recovery_code: old,
+            password: secret,
+          })
+          await header()
+          const say = '旧的恢复码作废了，别处的登录都退出了，给程序用的令牌也作废了。'
+          handOut(recovery_code, '密码换好了', say, username)
+        },
+        { BAD_CREDENTIALS: ['recovery_code', '用户名或者恢复码不对。'] },
+      )
+    },
+  }
+}
+export async function account(): Promise<Html> {
+  const me = await whoami()
+  if (!me?.signed_in) return login()
+  const way = (to: string, title: string, n: number, some: string, none: string) =>
+    `<a class="btn" href="${to}"><b>${title}</b><span class="sub">${n ? `<i>${n}</i> ${some}` : none}</span></a>`
+  const made = me.named ? '' : '<span id="made">现在这个是网站编的，换成你想用的。</span>'
+  const rename = form(
+    'rename',
+    [
+      field(
+        'name',
+        '别人看到的名字',
+        `${made}${SHORTEST} 到 ${LONGEST} 个字，${LETTERS}。交过的东西上还是当时的名字。`,
+        me.name,
+      ),
+    ],
+    '改名',
+    '<span class="sub" role="status" id="did"></span>',
+  )
+  const change = form(
+    'change',
+    [field('current', '现在的密码'), field('password', '新密码', '至少 12 位。'), field('again', '再输一遍')],
+    '换密码',
+    '<span class="sub">会给一个新的恢复码，旧的作废，别处的登录都退出。</span>',
+  )
+  return {
+    title: '账号',
+    head: `<h1 tabindex="-1">账号</h1><p>现在是 <b id="now">${esc(me.name)}</b>${me.reviewer ? '，审核员' : ''}。</p>`,
+    html: `${me.suspended ? '<p class="alert"><b>这个账号停用了。</b>只能看，不能交，也不能改名字和密码。</p>' : ''}
+<p class="ways">${way('#mine', '我交的', me.returned, '条被退回', '交过的都在这里')}${me.reviewer ? way('#review', '审核', me.waiting ?? 0, '条等着审', '没有等着审的') : ''}</p>
+${me.suspended ? '' : rename + (me.password ? change : '')}
+<p class="do after leave"><button id="out">退出登录</button><span class="err" role="alert"></span></p>
+${me.suspended ? '' : '<p class="sub after">合并账号、给 Discord 账号加密码，去<a href="/me">旧首页的账号页</a>办。</p>'}`,
+    after() {
+      const out = $<HTMLButtonElement>('#out')
+      out.onclick = async () => {
+        out.disabled = true
+        try {
+          await ask('/api/auth/logout', {})
+          await header()
+          open('#home')
+        } catch (e) {
+          out.disabled = false
+          out.nextElementSibling!.textContent = (e as Refused).say
+        }
+      }
+      if (me.suspended) return
+      onSend(
+        'rename',
+        async ({ name }) => {
+          await ask('me', { name })
+          await header()
+          if (ME?.signed_in) $('#now')?.replaceChildren(ME.name)
+          document.querySelector('#made')?.remove()
+          did('改好了。')
+          return true
+        },
+        { AUTH_REQUIRED: ['', '登录过期了，重新登录一下。'] },
+      )
+      if (!me.password) return
+      onSend(
+        'change',
+        async ({ current, password: secret }) => {
+          const { recovery_code } = await password('change', { current_password: current, password: secret })
+          await header()
+          handOut(recovery_code, '密码换好了', '旧的恢复码作废了，别处的登录都退出了。')
+        },
+        { BAD_CREDENTIALS: ['current', '现在的密码不对。'] },
+      )
+    },
+  }
+}

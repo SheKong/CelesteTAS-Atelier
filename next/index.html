@@ -8,6 +8,8 @@
     <link rel="icon" href="/peak.svg" />
     <link rel="alternate" type="application/json" href="/api/next/index.json" title="给 AI 的同样内容" />
     <link rel="stylesheet" href="/next/style.css" />
+    <link rel="stylesheet" href="/next/account.css" />
+    <link rel="stylesheet" href="/next/desk.css" />
     <script type="module" src="/next/app.ts"></script>
   </head>
   <body>
@@ -22,7 +24,10 @@
           <a href="#home">优化点</a><a href="#records">各章记录</a><a href="#updates">更新记录</a
           ><a href="#submit">提交</a><a href="#archive">归档</a><a href="#ai">给 AI</a>
         </nav>
-        <p class="trial">试用版<span>，只能看，还不能交</span>。<a href="/">旧首页</a></p>
+        <div class="corner">
+          <p class="trial">试用版<span id="trial"></span>。<a href="/">旧首页</a></p>
+          <a id="who" hidden></a>
+        </div>
       </div>
     </header>
     <main id="main" tabindex="-1">

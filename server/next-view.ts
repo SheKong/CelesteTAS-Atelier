@@ -126,6 +126,7 @@ export async function head(
     status: e.status,
     how: e.how,
     by: e.by,
+    ...(e.sender && { sender: e.sender }),
     uploaded: at.upload(e.id),
     ...(e.status === 'lead'
       ? { gap: e.gap, gap_size: e.gap_size }
@@ -275,10 +276,16 @@ export function ways(
     const mine = new Map(ours?.rooms).get(room)
     // Our file no longer has the change once it was built on an official version with one of its own.
     const kept = mine !== undefined && !(mine === today?.[1] && after !== mine)
-    const add = (name: string, text: string, hash: string) =>
-      out.push({ id: 'new', name, source: 'atelier', text, hash, route: routeOf(text) })
-    if (kept) add('收录版', ours!.sha.slice(0, 12), mine)
-    else if (e.download && after !== undefined) add('这处的改法', e.download.sha.slice(0, 12), after)
+    const add = (id: string, name: string, text: string, hash: string) =>
+      out.push({ id, name, source: 'atelier', text, hash, route: routeOf(text) })
+    const its = () =>
+      e.download && after !== undefined && add('new', '这处的改法', e.download.sha.slice(0, 12), after)
+    if (e.sender) {
+      // It is not in our file, which may play the room in a third way.
+      its()
+      if (kept && mine !== today?.[1] && mine !== after) add('ours', '收录版', ours!.sha.slice(0, 12), mine)
+    } else if (kept) add('new', '收录版', ours!.sha.slice(0, 12), mine)
+    else its()
   }
   const older = [...seen.values()]
     .filter((way) => way.hash !== today?.[1] && way.hash !== before)

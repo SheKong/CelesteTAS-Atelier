@@ -1,11 +1,13 @@
-// Read-only API of the new site (/next). It has its own tables and reads only the rows it needs;
-// the old tables, and the store that loads all of them, are not involved.
+// The public side of the new site (/next): everything here is the same for every visitor. It has its own
+// tables and reads only the rows it needs; the old tables, and the store that loads all of them, are not
+// involved. What depends on who is asking is in next-desk.ts.
 import type { Context, Hono } from 'hono'
-import type { Pool } from 'pg'
 import { gunzipSync } from 'node:zlib'
-import type { ChapterPage, HistoryPage, Index, TextPage, Updates } from '../next/api.js'
+import type { Batch, ChapterPage, HistoryPage, Index, TextPage, Updates } from '../next/api.js'
 import { split, type Reads } from '../next/core.js'
+import type { Mode } from '../next/desk.js'
 import { check } from './core.js'
+import { deskRoutes } from './next-desk.js'
 import {
   CHAPTERS,
   checkOfficial,
@@ -18,8 +20,9 @@ import {
   type Fetch,
   type Official,
 } from './next-official.js'
-import type { Brief, Chapter, Detail, Log } from './next-data.js'
+import { visitor, type Brief, type Chapter, type Detail, type Log } from './next-data.js'
 import { GITHUB, chapterView, head, page, type Times, type Today, type Track } from './next-view.js'
+import type { DB } from './store.js'
 
 const DAY = 86400e3
 const ABOUT =
@@ -33,17 +36,45 @@ const ABOUT =
   'game_check 是实机验证结果：pass 从头跑到尾、计时对得上，fail 跑过没对上，unknown 还没跑或者判不了。' +
   '每条 json 的 compare 里，每个版本的原文在 text/<章>/<text>.json，这间房的逐帧路线在 routes/<route>.json。' +
   '每一批传了什么在 updates.json。时间都是 UTC。'
+const ABOUT_DESK =
+  '有 sender 的条目是访客交的，审核员看过才放进来：sender 是交的人的账号名，how 和 by 是他自己写的。' +
+  '还没过实机的是 unverified。它们不算进 chapters 里的 fastest，只有它们的一章也写 leads_only。'
+/** Parts of an entry that lists do not need. */
+const DETAIL = '{detail,flag,alone_note,checked_with,blocks,places,starts,download,tried,sure}'
 
-type State = { rev: number; checked: Date | null; head: string | null }
+type State = { rev: number; checked: Date | null; head: string | null; mode: Mode }
 type Rows = { entries: Brief[]; chapters: Map<string, Chapter>; today: Map<string, Today>; at: Times }
+type Listed = { id: string; entry: Brief & Detail; sender: string; played: boolean; listed: Date }
 
-export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch = fetch) {
+export function nextRoutes(app: Hono, db: DB, origin: string, github: Fetch = fetch, tryOut?: string[]) {
+  const { pool } = db
   const rows = async <T>(sql: string, values: unknown[] = []) => (await pool.query(sql, values)).rows as T[]
 
+  /* ---------- the switch ---------- */
+  /** Whether the tables for what visitors send in are there. */
+  let desk = false
+  async function state(): Promise<State> {
+    if (desk)
+      try {
+        const sql =
+          "select s.rev,s.checked,s.head,coalesce(d.mode,'off') as mode from atelier_next.state s left join atelier_desk.state d on true"
+        return (await rows<State>(sql))[0]
+      } catch (e) {
+        if (!/^(42P01|3F000)$/.test((e as { code?: string }).code ?? '')) throw e
+        desk = false
+      }
+    const sql = `select rev,checked,head,to_regclass('atelier_desk.listed') is not null as desk
+      from atelier_next.state`
+    const [now] = await rows<Omit<State, 'mode'> & { desk: boolean }>(sql)
+    if (!now.desk) return { ...now, mode: 'off' }
+    desk = true
+    return state()
+  }
+
   /* ---------- what every answer needs, kept in memory until something changes ---------- */
-  let kept: { rev: number; rows: Promise<Rows>; history: Map<string, Promise<Official>> } | undefined
-  async function load(): Promise<Rows> {
-    const [entries, chapters, official, commits, uploads] = await Promise.all([
+  let kept: { key: string; rows: Promise<Rows>; history: Map<string, Promise<Official>> } | undefined
+  async function load(mode: Mode): Promise<Rows> {
+    const [entries, chapters, official, commits, uploads, sent] = await Promise.all([
       rows<{ brief: Brief }>('select brief from atelier_next.entries'),
       rows<{ d: Chapter }>('select d from atelier_next.chapters'),
       rows<{ chapter: string; now: Omit<Today, 'last'>; last: Today['last'] }>(
@@ -57,12 +88,20 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
            jsonb_array_elements_text((d->'entries'->'add')||(d->'files')) what
          group by what`,
       ),
+      mode === 'off'
+        ? []
+        : rows<Listed>(
+            `select id,entry-'${DETAIL}'::text[] as entry,sender,played,listed from atelier_desk.listed`,
+          ),
     ])
     const order = (e: Brief) => CHAPTERS.indexOf(e.chapter) * 1e6 + e.order
     const made = new Map(commits.map((r) => [r.sha, r.date]))
-    const came = new Map(uploads.map((r) => [r.what, r.time]))
+    const came = new Map([
+      ...uploads.map((r) => [r.what, r.time] as const),
+      ...sent.map((r) => [r.id, r.listed] as const),
+    ])
     return {
-      entries: entries.map((r) => r.brief).sort((a, b) => order(a) - order(b)),
+      entries: [...entries.map((r) => r.brief), ...sent.map(visitor)].sort((a, b) => order(a) - order(b)),
       chapters: new Map(chapters.map((r) => [r.d.id, r.d])),
       today: new Map(official.map((r) => [r.chapter, { ...r.now, last: r.last }])),
       at: {
@@ -72,14 +111,15 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
     }
   }
   async function site() {
-    const [state] = await rows<State>('select rev,checked,head from atelier_next.state')
-    if (kept?.rev !== state.rev) kept = { rev: state.rev, rows: load(), history: new Map() }
+    const { rev, checked, head, mode } = await state()
+    const key = rev + ' ' + mode
+    if (kept?.key !== key) kept = { key, rows: load(mode), history: new Map() }
     const mine = kept!
     const all = await mine.rows.catch((e) => {
       if (kept === mine) kept = undefined
       throw e
     })
-    check(state.checked && all.chapters.size, 'NOT_READY', 503)
+    check(checked && all.chapters.size, 'NOT_READY', 503)
     const history = (chapter: string) => {
       let found = mine.history.get(chapter)
       if (!found) {
@@ -98,7 +138,7 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
         all.entries.filter((e) => e.chapter === id),
         all.at,
       )
-    return { ...all, rev: state.rev, checked: state.checked, head: state.head, history, view }
+    return { ...all, rev, checked, head, mode, history, view }
   }
   const tracksOf = async (chapter: string): Promise<Track[]> =>
     (
@@ -108,15 +148,18 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
       )
     ).map((r) => ({ sha: r.sha, ...r.d }))
 
-  /** With `rev` in the address the page knows what it asks for, so the answer may be kept. */
-  function keep(c: Context, rev: number) {
+  /** With `rev` in the address the page knows what it asks for, so the answer may be kept. Not for long
+   *  once visitors can send things in: what one of them takes back should be gone everywhere. */
+  function keep(c: Context, { rev, mode }: { rev: number; mode: Mode }) {
     const asked = c.req.query('rev')
     const fresh = asked ? 'no-store' : 'public, max-age=0, s-maxage=30'
-    c.header('Cache-Control', asked === String(rev) ? 'public, max-age=300, s-maxage=86400' : fresh)
+    const known = `public, max-age=300, s-maxage=${mode === 'off' ? 86400 : 600}`
+    c.header('Cache-Control', asked === String(rev) ? known : fresh)
   }
   /** For addresses that hold a hash or a commit: what they lead to never changes. */
   const forever = (c: Context) =>
     c.header('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable')
+  const shortly = (c: Context) => c.header('Cache-Control', 'public, max-age=0, s-maxage=60')
   const chapterId = (s: string) => {
     const id = s.replace(/\.json$/, '').toUpperCase()
     check(CHAPTERS.includes(id), 'NOT_FOUND', 404)
@@ -137,14 +180,15 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
         (r) => r.chapter,
       ),
     )
-    keep(c, s.rev)
+    keep(c, s)
     return c.json({
-      about: ABOUT,
+      about: s.mode === 'off' ? ABOUT : ABOUT + ABOUT_DESK,
       rev: s.rev,
       official_repo: GITHUB,
       official_checked: s.checked.toISOString(),
       official_commit: s.head ?? '',
       maybe_outdated: Date.now() - s.checked.getTime() > DAY,
+      ...(s.mode !== 'off' && { desk: s.mode }),
       chapters: Object.fromEntries(CHAPTERS.map((id) => [id, s.view(id)])),
       count: s.entries.length,
       entries: await Promise.all(
@@ -166,7 +210,7 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
     const view = s.view(id)
     const base = view.behind ? versionOf(o, s.chapters.get(id)!.ours[0].base.text) : -1
     const drawn = tracks.find((t) => t.sha === o.now.text.split('-')[0])
-    keep(c, s.rev)
+    keep(c, s)
     return c.json({
       id,
       ...view,
@@ -186,7 +230,7 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
     const id = chapterId(c.req.param('chapter'))
     const s = await site()
     const { now, history } = await s.history(id)
-    keep(c, s.rev)
+    keep(c, s)
     return c.json({
       id,
       now: {
@@ -206,35 +250,45 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
   })
   /** What was uploaded, batch by batch, the newest first. */
   app.get('/api/next/updates.json', async (c) => {
-    const { rev } = await site()
+    const s = await site()
     const told = await rows<{ time: Date; log: Log }>(
       "select time,d->'log' as log from atelier_next.syncs where d ? 'log' order by id desc",
     )
-    keep(c, rev)
+    // One a visitor sent in is a batch of its own, for as long as it is on the site.
+    const sent = s.entries.flatMap(({ id, chapter, rooms, frames, status, by, sender }): Batch[] => {
+      if (!sender) return []
+      const add = [{ id, chapter, rooms, frames, status, by }]
+      return [{ at: s.at.upload(id), by: sender, sent: true, add, change: [], gone: [], files: [] }]
+    })
+    keep(c, s)
     return c.json({
-      rev,
-      batches: told.map(({ time, log }) => ({ at: moment(time.toISOString()), ...log })),
+      rev: s.rev,
+      batches: [...told.map(({ time, log }) => ({ at: moment(time.toISOString()), ...log })), ...sent].sort(
+        (a, b) => b.at.localeCompare(a.at),
+      ),
     } satisfies Updates)
   })
   app.get('/api/next/rooms.json', async (c) => {
-    const { rev, today } = await site()
-    keep(c, rev)
-    return c.json({ chapters: CHAPTERS.map((id) => ({ id, rooms: roomsNow(today.get(id)!) })) })
+    const s = await site()
+    keep(c, s)
+    return c.json({ chapters: CHAPTERS.map((id) => ({ id, rooms: roomsNow(s.today.get(id)!) })) })
   })
   /** A chapter file as lines: the official one by commit, from GitHub, or ours by its SHA-256. */
   app.get('/api/next/text/:chapter/:version{[0-9a-f]+\\.json}', async (c) => {
     const id = chapterId(c.req.param('chapter'))
     const version = c.req.param('version').slice(0, -5)
-    const { chapters, history } = await site()
+    const { chapters, history, mode } = await site()
     if (version.length === 40) {
       const text = await officialText(github, await history(id), version)
       forever(c)
       return c.json(text satisfies TextPage)
     }
-    const [file] = await rows<{ name: string; body: Buffer }>(
+    const [ours] = await rows<{ name: string; body: Buffer }>(
       'select name,body from atelier_next.files where left(sha,12)=$1 and chapter=$2',
       [version, id],
     )
+    const theirs = ours || mode === 'off' ? undefined : await sentFile(version, id)
+    const file = ours ?? theirs
     check(file, 'NOT_FOUND', 404)
     const lines = split(file.body.toString())
     let reads: Reads = {}
@@ -245,21 +299,34 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
          where chapter=$1 and left(d->'download'->>'sha',12)=$2 limit 1`,
         [id, version],
       )
-      const ours = chapters.get(id)!.ours.find((v) => v.sha.startsWith(version))
-      const commit = ours?.base.commit ?? entry?.commit
+      const whole = chapters.get(id)!.ours.find((v) => v.sha.startsWith(version))
+      const commit = whole?.base.commit ?? entry?.commit ?? theirs?.commit
       check(commit, 'NOT_FOUND', 404)
       reads = (await officialText(github, await history(id), commit)).reads
     }
-    forever(c)
+    if (ours) forever(c)
+    else shortly(c)
     return c.json({ path: file.name, lines, reads } satisfies TextPage)
   })
-  app.get('/api/next/files/:sha{[0-9a-f]{12}}/:name', async (c) => {
-    const [file] = await rows<{ sha: string; name: string; body: Buffer }>(
-      'select sha,name,body from atelier_next.files where left(sha,12)=$1',
-      [c.req.param('sha')],
+  /** A file that a visitor sent in and a reviewer let in. */
+  async function sentFile(sha: string, chapter?: string) {
+    const [file] = await rows<{ sha: string; name: string; commit: string; body: Buffer }>(
+      `select sha,body,entry->'download'->>'name' as name,entry->'base'->>'commit' as commit
+       from atelier_desk.listed where left(sha,12)=$1 and ($2::text is null or chapter=$2) limit 1`,
+      [sha, chapter],
     )
+    return file && { ...file, body: gunzipSync(file.body) }
+  }
+  app.get('/api/next/files/:sha{[0-9a-f]{12}}/:name', async (c) => {
+    const sha = c.req.param('sha')
+    const [ours] = await rows<{ sha: string; name: string; body: Buffer }>(
+      'select sha,name,body from atelier_next.files where left(sha,12)=$1',
+      [sha],
+    )
+    const file = ours ?? ((await state()).mode === 'off' ? undefined : await sentFile(sha))
     check(file, 'NOT_FOUND', 404)
-    forever(c)
+    if (ours) forever(c)
+    else shortly(c)
     c.header('Content-Type', 'text/plain; charset=utf-8')
     c.header('Content-Disposition', `attachment; filename="${file.name.replace(/[^\w .-]/g, '_')}"`)
     c.header('X-SHA256', file.sha)
@@ -281,15 +348,9 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
   app.get('/api/next/maps/:sha{[0-9a-f]{12}\\.json}', (c) =>
     piece(c, 'select body from atelier_next.maps where sha=$1 limit 1', [c.req.param('sha').slice(0, 12)]),
   )
-  app.get('/api/next/:id{[0-9][a-z0-9-]*\\.json}', async (c) => {
-    const id = c.req.param('id').slice(0, -5)
+  /** `uploaded`: for one that is not on the site yet. */
+  async function pageOf(e: Brief & Detail, uploaded?: string) {
     const s = await site()
-    const [row] = await rows<{ brief: Brief; d: Detail }>(
-      'select brief,d from atelier_next.entries where id=$1',
-      [id],
-    )
-    check(row, 'NOT_FOUND', 404)
-    const e = { ...row.brief, ...row.d }
     const [o, tracks, maps] = await Promise.all([
       s.history(e.chapter),
       tracksOf(e.chapter),
@@ -297,13 +358,49 @@ export function nextRoutes(app: Hono, pool: Pool, origin: string, github: Fetch 
         e.chapter,
       ]),
     ])
-    const top = await head(origin, e, o.now, async () => o, tracks.length > 0, s.at)
-    const others =
-      e.status === 'lead'
-        ? []
-        : s.entries.filter((x) => x.id !== id && x.chapter === e.chapter && x.status !== 'lead')
+    const at = uploaded ? { ...s.at, upload: () => uploaded } : s.at
+    const top = await head(origin, e, o.now, async () => o, tracks.length > 0, at)
+    // Our file has all of ours, and none of what visitors sent in.
+    const near = (x: Brief) => x.id !== e.id && x.chapter === e.chapter && x.status !== 'lead'
+    const others = e.status === 'lead' ? [] : s.entries.filter((x) => near(x) && (e.sender || !x.sender))
     const [ours] = s.chapters.get(e.chapter)!.ours
-    keep(c, s.rev)
-    return c.json(page(origin, top, e, o, ours, tracks, new Map(maps.map((m) => [m.room, m.sha])), others))
+    return page(origin, top, e, o, ours, tracks, new Map(maps.map((m) => [m.room, m.sha])), others)
+  }
+  app.get('/api/next/:id{[0-9][a-z0-9-]*\\.json}', async (c) => {
+    const id = c.req.param('id').slice(0, -5)
+    const s = await site()
+    const [ours] = await rows<{ brief: Brief; d: Detail }>(
+      'select brief,d from atelier_next.entries where id=$1',
+      [id],
+    )
+    const [theirs] =
+      ours || s.mode === 'off'
+        ? []
+        : await rows<Listed & { video: string | null }>(
+            'select id,entry,sender,played,listed,video from atelier_desk.listed where id=$1',
+            [id],
+          )
+    check(ours ?? theirs, 'NOT_FOUND', 404)
+    const answer = await pageOf(ours ? { ...ours.brief, ...ours.d } : visitor(theirs))
+    keep(c, s)
+    return c.json(theirs?.video ? { ...answer, video: theirs.video } : answer)
   })
+
+  const on = deskRoutes(
+    app,
+    db,
+    origin,
+    github,
+    {
+      mode: async () => (await state()).mode,
+      known: async () => {
+        const { chapters, entries, history, today } = await site()
+        const rooms = CHAPTERS.map((id) => ({ id, rooms: roomsNow(today.get(id)!) }))
+        return { chapters, entries, history, rooms }
+      },
+      page: pageOf,
+    },
+    tryOut,
+  )
+  return { on }
 }

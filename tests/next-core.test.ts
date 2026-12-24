@@ -19,7 +19,7 @@ import {
 import { action, fromText, match } from '../next/keys.js'
 import { here, zone } from '../next/time.js'
 import { sameAs } from '../scripts/next-build.js'
-import { apply, diff, whole } from '../scripts/next-diff.js'
+import { apply, diff, whole } from '../server/next-diff.js'
 import { cut, type Track } from '../scripts/next-routes.js'
 import { CHAPTERS, moment } from '../server/next-official.js'
 import { change, world } from './next-world.js'
@@ -240,6 +240,30 @@ test('the lines a change replaces', () => {
     [['q', 'part.tas', 6, ['6,U'], ['5,U']]],
   )
   assert.throws(() => apply(files, [{ ...b, from: 4, to: 4 }]), /BLOCK_DOES_NOT_FIT/)
+
+  // Lines that are only added come with the line before them, or the one after them right behind a label.
+  const add = (from: string, to: string) =>
+    diff(files, split(main.replace(from, to))).map((x) => [x.from, x.to, x.old, x.new])
+  eq(add('2,L', '2,L\n1,J'), [[3, 3, ['2,L'], ['2,L', '1,J']]])
+  eq(add('3,U', '3,U\nUnsafe'), [[4, 4, ['3,U'], ['3,U', 'Unsafe']]])
+  eq(add('1,R', '1,J\n1,R'), [[2, 2, ['1,R'], ['1,J', '1,R']]])
+  // Whatever is added or taken away inside the rooms, the blocks give the same keys again.
+  const small = split('#lvl_a\n5,R\n3,J\n\n#lvl_b\n7,L\n\n2\n#lvl_c\n4,R\n\nChapterTime: 0:00.357(21)')
+  const f = { name: 'x.tas', lines: small, reads: {} }
+  const prints = (lines: string[]) => fingerprints(rooms(flat(lines, {}, 'x.tas')))
+  for (let i = 1; i < small.length; i++)
+    for (let j = i; j < small.length; j++)
+      for (const [x, y] of [
+        ['1,R,J', '9'],
+        ['Unsafe', ''],
+        ['# words', '1,U'],
+      ])
+        // prettier-ignore
+        for (const less of [0, 1]) {
+          if (less && /lvl|Time/.test(small[j])) continue
+          const mine = [...small.slice(0, i), x, ...small.slice(i, j), y, ...small.slice(j + less)]
+          eq(prints(apply(f, diff(f, mine)).lines), prints(mine), JSON.stringify(mine))
+        }
 })
 
 test('a route is cut at the doors, and each piece knows its lines', () => {

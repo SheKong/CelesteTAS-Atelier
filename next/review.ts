@@ -1,0 +1,359 @@
+// What was sent in: the pages for whoever sent it, and for the reviewers. For everybody else it is not there.
+import { header, signIn } from './account.js'
+import type { Index } from './api.js'
+import { Refused, ask, whoami } from './ask.js'
+import type { Decision, Mine, Review, Sent, SentPage } from './desk.js'
+import {
+  $,
+  byId,
+  date,
+  day,
+  empty,
+  esc,
+  here,
+  link,
+  moment,
+  roomList,
+  setIndex,
+  stamp,
+  type Html,
+} from './parts.js'
+import { placeOf } from './place.js'
+import { complain, sheet, told, visit } from './send.js'
+
+const titled = (e: Sent) => `${e.chapter} ${e.rooms.join('、')}`
+/** What visitors see has changed: fetches the list again. Only answers that go with their number are kept on
+ *  the way, so this one comes from the server itself. */
+const relist = () =>
+  ask<Index>('index.json?quick=1&rev=now').then(setIndex, () => {
+    // Then the old one stays until the page is loaded again.
+  })
+/** Somebody let it in or took it back since the list was fetched. */
+const moved = (e: Sent) => (e.stage === 'listed') !== !!byId(e.id)
+
+/* ---------- lists ---------- */
+/** How far it has come: in words, with the colour of the row and the dot before the words. */
+function stands(e: Sent): [text: string, color: string, dot: string] {
+  if (e.stage === 'waiting') return ['待审', 'out', 'idle']
+  if (e.stage === 'returned') return ['退回', 'back', 'back']
+  if (e.stage === 'withdrawn') return ['已撤回', 'gone', 'gone']
+  if (e.kind === 'lead') return ['已进列表', 'lead', 'lead']
+  return e.played ? ['实机验过', 'fast', 'verified'] : ['待实机', 'lead', 'unverified']
+}
+const dotted = ([text, , dot]: string[]) => `<span class="st ${dot}">${text}</span>`
+const saves = (e: Sent) =>
+  e.kind === 'lead'
+    ? `<span class="fr lead">${e.frames ? `<small>可能省</small> ${e.frames}f` : ''}</span>`
+    : `<span class="fr${e.stage === 'withdrawn' ? ' out' : e.played ? '' : ' wait'}">-${e.frames}f</span>`
+const row = (to: string, color: string, e: Sent, mark: string, how: string, who = '', time = e.sent) =>
+  `<li><a class="row" data-s="${color}" href="#${to}-${e.id}">
+<span class="rm"><b>${e.chapter}</b> ${roomList(e.rooms)}</span>${saves(e)}
+<span class="how">${how}</span><span class="meta"><span class="stc">${mark}</span>${who && `<span class="who">${who}</span>`}${stamp(time)}</span></a></li>`
+const list = (heads: string[], rows: string[]) =>
+  `<div class="${heads.length < 6 ? 'nowho' : ''}"><div class="list"><div class="lh" aria-hidden="true">${heads.map((t) => `<span>${t}</span>`).join('')}</div></div>
+<ul class="list">${rows.join('')}</ul></div>`
+
+async function mine(): Promise<Html> {
+  const { items } = await ask<Mine>('submissions.json')
+  if (items.some(moved)) await relist()
+  const n = (stage: Sent['stage']) => items.filter((e) => e.stage === stage).length
+  const how = (e: Sent) =>
+    e.stage === 'withdrawn'
+      ? '文件和写的字都删掉了。'
+      : `${e.reason ? `<b>退回的原因：${esc(e.reason)}</b><br>` : ''}${esc(e.how)}`
+  const by = (e: Sent) => (e.agent ? `<span class="mk has">${esc(e.agent)} 交的</span>` : '')
+  const rows = [false, true].flatMap((gone) =>
+    items
+      .filter((e) => (e.stage === 'withdrawn') === gone)
+      .map((e) => row('mine', stands(e)[1], e, dotted(stands(e)) + by(e), how(e))),
+  )
+  const state = [
+    n('returned') ? `<b>${n('returned')} 条退回了，等你改。</b>` : '',
+    n('waiting') ? `${n('waiting')} 条在等审核员看。` : '',
+  ].join('')
+  return {
+    title: '我交的',
+    head: `<h1 tabindex="-1">我交的</h1><p>${told()}${state || (items.length ? '新的在前。' : '')}</p>`,
+    html: items.length
+      ? `${list(['房间', '省几帧', '到哪一步', '怎么省的', '交的时间'], rows)}
+<p class="next"><a class="btn" href="#submit">再交一份</a></p>`
+      : empty(
+          '还没交过',
+          '改好的 .tas 能交，还没做成的线索也能交。</p><p><a class="btn main" href="#submit">去提交</a>',
+        ),
+  }
+}
+async function review(): Promise<Html> {
+  const { waiting, listed } = await ask<Review>('review.json')
+  if (listed.some(moved)) await relist()
+  const heads = (state: string, time: string) => ['房间', '省几帧', state, '怎么省的', '交的人', time]
+  const mark = (e: Sent) =>
+    `<span class="st ${e.kind === 'lead' ? 'lead' : 'unverified'}">${e.kind === 'lead' ? '线索' : '文件'}</span>${e.mine ? '<span class="mk has">自己交的，要另一位审</span>' : ''}`
+  const todo = waiting.filter((e) => !e.mine).length
+  const own = waiting.length - todo
+  const done = listed.map((e) =>
+    row('review', stands(e)[1], e, dotted(stands(e)), esc(e.how), esc(e.sender), e.listed),
+  )
+  const recent = (rows: string[]) => list(heads('状态', '进列表'), rows)
+  return {
+    title: '审核',
+    head: `<h1 tabindex="-1">审核</h1><p>${told()}<b>${todo ? `${todo} 条等你审。` : '没有等你审的。'}</b>${own ? `你自己交的 ${own} 条，要另一位审。` : ''}</p>`,
+    html: `${
+      waiting.length
+        ? list(
+            heads('交的是', '交的时间'),
+            waiting.map((e) => row('review', e.mine ? 'out' : 'lead', e, mark(e), esc(e.how), esc(e.sender))),
+          )
+        : empty('都审完了', '有人再交，会列在这里，先交的在前。')
+    }
+<h2>最近进列表的</h2>
+${done.length ? recent(done.slice(0, 10)) : '<p class="sub">还没有。</p>'}
+${done.length > 10 ? `<details class="older"><summary>更早的 ${done.length - 10} 条</summary>${recent(done.slice(10))}</details>` : ''}`,
+  }
+}
+
+/* ---------- one of them ---------- */
+/** The page visitors see or would see, with something on top of it. */
+const shown = (e: SentPage, crumb: string, top: string) =>
+  placeOf(
+    e.entry!,
+    crumb,
+    {},
+    `${top}<h2>${e.stage === 'listed' ? '公开的是这些' : '通过以后，公开的是这些'}</h2>`,
+  )
+/** Where it is at and what can be done about it, then what there is to know. */
+const card = (color: string, label: string, first: string, buttons: string, more = '') =>
+  `<section class="use desk" data-s="${color}" aria-label="${label}"><div class="ok"><p>${first}</p><div class="do">${buttons}</div></div>
+<p class="err said" role="alert"></p>${more && `<div class="more">${more}</div>`}</section>`
+
+function own(e: SentPage): Html {
+  const crumb = '<p class="crumb"><a href="#mine">‹ 我交的</a></p>'
+  const [before, last] = e.log.slice(-2).map((x) => x.what)
+  const out = before === 'listed' || before === 'played'
+  const first = {
+    waiting: `<b>${told() || '待审。'}</b>等审核员看，通过以后才公开。`,
+    returned: `<b>${last === 'failed' ? '实机没对上，' : ''}${out ? '从列表里撤下来了' : '退回了'}。</b>改好再交，审核员会再看一遍。`,
+    listed:
+      e.kind === 'lead'
+        ? '<b>进列表了。</b>谁都看得到。'
+        : e.played
+          ? '<b>进列表了，实机验过。</b>'
+          : '<b>进列表了，待实机。</b>等人在真实游戏里从头跑一遍。',
+    withdrawn: '<b>已撤回。</b>文件和你写的字都从库里删掉了，备份里还会留一阵。',
+  }[e.stage]
+  if (!e.entry)
+    return {
+      title: titled(e),
+      head: `${crumb}<h1 class="place" tabindex="-1"><b>${e.chapter}</b> ${roomList(e.rooms)}</h1>`,
+      html: card('out', '到哪一步', first, '<a class="btn" href="#submit">再交一份</a>'),
+    }
+  const back = e.stage === 'returned'
+  const buttons = [
+    e.stage === 'listed' ? `<a class="btn main" href="#${e.id}">看公开的那一页</a>` : '',
+    e.can.edit
+      ? `<a class="btn${back ? ' main' : ''}" href="#edit-${e.id}">${back ? '改了再交' : '改'}</a>`
+      : '',
+    e.can.withdraw ? '<button id="undo">撤回</button>' : '',
+  ].join('')
+  const more = [
+    e.reason ? `<p class="alert"><b>退回的原因：</b>${esc(e.reason)}</p>` : '',
+    e.stage === 'listed' && e.can.withdraw ? '<p>要改的话，撤回再重新交。</p>' : '',
+  ].join('')
+  const q = shown(e, crumb, card(stands(e)[1], '到哪一步', first, buttons, more))
+  return {
+    ...q,
+    after() {
+      q.after!()
+      const undo = document.querySelector<HTMLButtonElement>('#undo')
+      if (!undo) return
+      const desk = $('.desk')
+      let asked = 0
+      undo.onclick = async () => {
+        if (!asked) {
+          asked = Date.now()
+          undo.textContent = '真的撤回'
+          undo.classList.add('sure')
+          $('.said').textContent =
+            e.stage === 'listed'
+              ? '撤回以后，列表和更新记录里都没有它，文件和你写的字从库里删掉，备份里还会留一阵。再点一次就撤回。'
+              : '撤回以后，文件和你写的字从库里删掉，备份里还会留一阵。再点一次就撤回。'
+          return
+        }
+        // The second click of a double click is not an answer to that.
+        if (Date.now() - asked < 600) return
+        undo.disabled = true
+        try {
+          await ask(`submissions/${e.id}/withdraw`, { rev: e.rev })
+          void header()
+          if (e.stage === 'listed') await relist()
+          if (!undo.isConnected) return
+          visit('#mine', `${titled(e)} 撤回了。`)
+        } catch (x) {
+          undo.disabled = false
+          undo.focus()
+          complain(desk, x as Refused)
+        }
+      }
+    },
+  }
+}
+
+/** What was typed as a reason, by submission: it is still there after the page was read again. */
+const reasons = new Map<string, string>()
+function decide(e: SentPage): Html {
+  const entry = e.entry!
+  const { base, official } = entry
+  const lead = e.kind === 'lead'
+  const listed = e.stage === 'listed'
+  const lines = (list: SentPage['comments']) =>
+    `<ul>${list.map(([n, text]) => `<li>第 ${n} 行 <code>${esc(text)}</code></li>`).join('')}</ul>`
+  const [some, more] = [e.comments.slice(0, 8), e.comments.slice(8)]
+  /** Two entries about one room have the same name. */
+  const which = (id: string) => {
+    const by = byId(id)?.sender
+    return link(id) + (by ? `（${esc(by)} 交的）` : '')
+  }
+  const same = e.same ?? []
+  const others = e.same_room.filter((id) => !same.includes(id))
+  const watch = [
+    same.length && !listed ? `按键和已经收的一模一样：${same.map(which).join('、')}。不用再收。` : '',
+    some.length ? `文件里多出来 ${e.comments.length} 行注释：${lines(some)}` : '',
+    more.length ? `<details><summary>其余 ${more.length} 行注释</summary>${lines(more)}</details>` : '',
+    others.length ? `同一间房已经收过：${others.map(which).join('、')}。` : '',
+    e.also_waiting.length
+      ? `同一间房还有 ${e.also_waiting.length} 份在等：${e.also_waiting.map((id, i) => `<a href="#review-${esc(id)}">第 ${i + 1} 份</a>`).join('、')}。`
+      : '',
+    {
+      unchanged: base.current || lead ? '' : '改自旧版。官方后来改过别处，这里没动。',
+      base_changed: '官方版后来改过这间房，要重新对一遍。',
+      already_has_it: '官方版已经有这处了。',
+    }[official.state],
+    ...(listed ? [] : e.log).filter((x) => x.reason).map((x) => `${day(x.at)} 退回过：${esc(x.reason)}`),
+  ].filter(Boolean)
+  const checked = lead
+    ? '网站只查了官方版里有这间房。说得对不对，要你看。'
+    : `网站查过：是 ${e.chapter}，改自${base.current ? '现在的官方版' : ` ${date(base.date)} 的官方版`}，计时快 ${e.frames} 帧，没有官方没用过的指令${same.length ? '' : '，按键和已经收的不重'}。计时是文件里写的，网站没法重放。`
+  const first = listed
+    ? '<b>已经在列表里。</b>'
+    : e.mine
+      ? '<b>自己交的，要另一位审核员来审。</b>'
+      : e.can.decide
+        ? `<b>等你审。</b>${watch.length ? '有要留意的，在下面。' : ''}`
+        : '<b>退回了。</b>等交的人改好再交。'
+  const buttons = [
+    listed ? `<a class="btn" href="#${e.id}">看公开的那一页</a>` : '',
+    e.mine ? `<a class="btn" href="#mine-${e.id}">改或者撤回</a>` : '',
+    e.can.decide && !listed ? '<button class="main" id="yes">通过</button>' : '',
+  ].join('')
+  const since = e.account?.since ? `，${date(e.account.since)} 注册` : ''
+  const facts = [
+    [
+      '交的人',
+      `${esc(e.sender)}${e.agent ? `（程序 ${esc(e.agent)}）` : ''}${e.account ? ` <small>账号 ${esc(e.account.id)}${since}</small>` : ''}`,
+    ],
+    ['交的时间', moment(e.sent)],
+    ['归属', esc(e.by)],
+    e.video && /^https?:/.test(e.video)
+      ? ['录像', `<a href="${esc(e.video)}" target="_blank" rel="noopener nofollow ugc">${esc(e.video)}</a>`]
+      : [],
+    e.file
+      ? ['文件', `<a href="${esc(here(e.file.url))}" download>${esc(e.file.name)}</a>，${e.file.lines} 行`]
+      : [],
+  ].filter((f) => f.length)
+  const no = listed ? '从列表里撤下来' : '退回'
+  const refuse = e.can.decide
+    ? `<form class="no"><label for="why">${listed ? '要撤下来' : '要退回'}，先写原因 <small>交的人看得到</small></label>
+<div><textarea id="why" name="reason" rows="1">${esc(reasons.get(e.id))}</textarea><button disabled>${no}</button></div></form>`
+    : ''
+  const top = card(
+    listed ? stands(e)[1] : e.can.decide ? 'lead' : 'out',
+    '审核',
+    first,
+    buttons,
+    `<dl class="facts">${facts.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl>
+<p>${checked}</p>${watch.length ? `<div class="note"><h3>要留意</h3><ul>${watch.map((t) => `<li>${t}</li>`).join('')}</ul></div>` : ''}${refuse}`,
+  )
+  const q = shown(e, '<p class="crumb"><a href="#review">‹ 审核</a></p>', top)
+  return {
+    ...q,
+    after() {
+      q.after!()
+      if (!e.can.decide) return
+      const desk = $('.desk')
+      const yes = document.querySelector<HTMLButtonElement>('#yes')
+      const why = $<HTMLTextAreaElement>('#why')
+      const back = $<HTMLButtonElement>('.no button')
+      const ready = () => (back.disabled = !why.value.trim())
+      why.oninput = () => {
+        reasons.set(e.id, why.value)
+        ready()
+      }
+      ready()
+      const answer = async (accept: boolean) => {
+        const body: Decision = { rev: e.rev, accept, reason: accept ? undefined : why.value }
+        for (const b of [yes, back]) if (b) b.disabled = true
+        $('.said').textContent = ''
+        $('#wrong')?.remove()
+        try {
+          await ask(`submissions/${e.id}/decision`, body)
+          reasons.delete(e.id)
+          void header()
+          if (accept || listed) await relist()
+          if (!back.isConnected) return
+          const done = accept
+            ? lead
+              ? '通过了，已经在列表里。'
+              : '通过了，已经在列表里，待实机。'
+            : listed
+              ? '撤下来了。'
+              : '退回了。'
+          visit('#review', `${titled(e)} ${done}`)
+        } catch (x) {
+          const no = x as Refused
+          if (yes) yes.disabled = false
+          ready()
+          ;(accept ? yes : back)?.focus()
+          complain(
+            desk,
+            no.code === 'CHANGED'
+              ? new Refused('交的人刚改过，或者另一位已经审了。刷新再看一遍。', no.code)
+              : no,
+          )
+        }
+      }
+      if (yes) yes.onclick = () => void answer(true)
+      $<HTMLFormElement>('.no').onsubmit = (event) => {
+        event.preventDefault()
+        void answer(false)
+      }
+    },
+  }
+}
+
+/* ---------- which page, and whether it is for this reader ---------- */
+const alone = (title: string, say: string, buttons = '', after?: () => void): Html => ({
+  title,
+  head: `<h1 tabindex="-1">${title}</h1><p>${say}</p>`,
+  html: `<p>${buttons}<a class="btn" href="#home">回首页</a></p>`,
+  after,
+})
+export async function desk(kind: string, id?: string): Promise<Html> {
+  const title = kind === 'review' ? '审核' : '我交的'
+  const me = await whoami()
+  if (!me?.signed_in)
+    return alone(title, '登录以后才看得到。', '<button class="main" id="in">登录</button> ', () => {
+      $('#in').onclick = () => signIn()
+    })
+  if (kind === 'review' && !me.reviewer) return alone(title, '只有审核员能看。')
+  try {
+    if (!id) return await (kind === 'review' ? review() : mine())
+    const e = await ask<SentPage>(`submissions/${id}.json`)
+    if (moved(e)) await relist()
+    if (kind === 'review' && e.entry) return decide(e)
+    return kind === 'edit' && e.can.edit ? await sheet(e.kind === 'lead', e) : own(e)
+  } catch (x) {
+    // What the server has to say about it. Without an answer the page offers to try again.
+    if (x instanceof Refused && x.status) return alone(title, esc(x.say))
+    throw x
+  }
+}

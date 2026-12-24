@@ -38,12 +38,18 @@ export type Version = Timing & {
 export type Update = { date: string; who: string; commit: string; d: number; rooms: string[] }
 
 export const INP = /^\s*(\d+)\s*(?:,(.*))?$/
-const LABEL = /^\s*#\s*lvl_(.+?)\s*$/i
-export const READ = /^\s*Read\s*,\s*([^,]+?)\s*(?:,\s*([^,]+?)\s*)?(?:,\s*([^,]+?)\s*)?$/i
+export const LABEL = /^\s*#\s*lvl_(.*\S)\s*$/i
 export const TIME = /^\s*#?\s*(Midway)?(ChapterTime|FileTime)\s*:\s*([\d:.]+)\s*\((\d+)\)/i
 const REPEAT = /^Repeat[ ,]+(\d+)/i
 const END_REPEAT = /^EndRepeat/i
 
+/** What a line like `Read,file,from,to` asks for. Taken apart by hand: a pattern for it goes through every
+ *  way to share out the spaces of a line that has many. */
+export function readOf(line: string): [file: string, from?: string, to?: string] | null {
+  const [command, ...rest] = line.split(',').map((part) => part.trim())
+  const fine = /^read$/i.test(command) && rest.length > 0 && rest.length < 4 && rest.every(Boolean)
+  return fine ? [rest[0], rest[1], rest[2]] : null
+}
 export const split = (text: string) =>
   text
     .replace(/^\uFEFF/, '')
@@ -81,12 +87,12 @@ function find(lines: string[], label: string, from = 0) {
 export function flat(lines: string[], reads: Reads = {}, name = '', depth = 0): Line[] {
   const out: Line[] = []
   lines.forEach((text, n) => {
-    const m = READ.exec(text)
-    const file = m && m[1] + '.tas'
+    const m = readOf(text)
+    const file = m && m[0] + '.tas'
     const sub = file && depth < 4 && reads[file]
     if (file && sub) {
-      const from = m[2] ? find(sub, m[2]) : 0
-      const to = m[3] ? find(sub, m[3], (from || 0) + 1) : sub.length
+      const from = m[1] ? find(sub, m[1]) : 0
+      const to = m[2] ? find(sub, m[2], (from || 0) + 1) : sub.length
       if (from !== null && to !== null) {
         for (const [t, f, k] of flat(sub.slice(from, to), reads, file, depth + 1))
           out.push([t, f, f === file ? k + from : k])
@@ -233,11 +239,12 @@ export function gameCheck(
   if (v.sig !== tested.sig) return 'not'
   return tested.failed ? 'no' : tested.note ? 'not' : 'yes'
 }
-/** `fast`: ours is faster. `lead`: only leads, or changes still waiting for the real game. */
-export function chapterState(versions: Version[], entries: { status: string }[]) {
+/** `fast`: ours is faster. `lead`: only leads, or changes that wait for the real game or, sent in by a
+ *  visitor, for being put into our file. */
+export function chapterState(versions: Version[], entries: { status: string; sender?: string }[]) {
   const f = fastest(versions)
   if (f.best !== f.official) return 'fast'
-  return entries.some((e) => e.status !== 'verified') ? 'lead' : 'none'
+  return entries.some((e) => e.status !== 'verified' || e.sender) ? 'lead' : 'none'
 }
 
 type Mark = { kind: 'moved' | 'has'; same?: boolean; told?: boolean; update: Update | null }
@@ -336,7 +343,7 @@ export const command = (line: string) =>
 /** Compares a file with the official version of its chapter. */
 export function check(
   text: string,
-  official: { rooms: Room[]; kind: Kind; frames: number },
+  official: { rooms: Pick<Room, 'id' | 'h'>[]; kind: Kind; frames: number },
   history: History,
   reads: Reads,
 ) {

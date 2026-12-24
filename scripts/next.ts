@@ -7,27 +7,36 @@
 //                                            (--new: with a new password)
 //   npm run next -- backup                   copies the public site's tables here and tries the copy
 //   npm run next -- restore <backup>         makes the new tables what they were in that backup
-//                                            (only with --write)
+//                                            (--desk: what visitors sent in instead, only on this computer)
+//   npm run next -- desk                     says how the main switch is set and how much was sent in
+//   npm run next -- desk off|paused|open     sets it
+//   npm run next -- waiting <empty folder>   copies the files that still have to run in the real game there
+//   npm run next -- played <id>...           notes down that they ran from start to finish
+//   npm run next -- failed <id> "<reason>"   takes one that did not off the list, back to who sent it
 //
-// sync and restore go to the database on this computer unless --online is given.
+// sync, restore and those after it go to the database on this computer unless --online is given, and
+// change it only with --write.
 // --extra <folder> is where extra.json and official.json are (.local/next by default).
 // --remove also deletes what is no longer in the list.
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { Pool } from 'pg'
+import type { Mode } from '../next/desk.js'
 import { pool } from '../server/store.js'
 import { CHAPTERS, checkOfficial, gather, officialFile, type Text } from '../server/next-official.js'
 import { Refused, build, type Extra } from './next-build.js'
+import { MODES, NOT_YET, desk, failed, played, turn, waiting } from './next-desk.js'
 import { history } from './next-history.js'
 import { account, keep, online, putBack } from './next-online.js'
 import { describe, load, plan, total, write, type Seeds } from './next-sync.js'
-import { local } from './local.js'
+import { PORT, local } from './local.js'
 
 const args = process.argv.slice(2)
 const flag = (name: string) => args.includes('--' + name)
 const option = (name: string) => (flag(name) ? args[args.indexOf('--' + name) + 1] : undefined)
-const [command, folder, second] = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--extra')
+const [command, ...given] = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--extra')
+const [folder, second] = given
 const extraAt = resolve(option('extra') ?? '.local/next')
 const say = (s: string) => console.log(s)
 
@@ -61,12 +70,23 @@ async function database() {
   // Use the database `npm run dev` is running, or start it when the site is not running.
   const secret = '.local/postgres.local'
   if (existsSync(secret)) {
-    const db = pool(`postgres://postgres:${readFileSync(secret, 'utf8')}@127.0.0.1:55671/postgres`)
+    const db = pool(`postgres://postgres:${readFileSync(secret, 'utf8')}@127.0.0.1:${PORT}/postgres`)
     if (await answers(db)) return { db, where: '这台电脑上的库', close: () => db.end() }
     await db.end()
   }
-  const env = await local(55671, true)
+  const env = await local(PORT, true)
   return { db: env.db.pool, where: '这台电脑上的库', close: () => env.stop() }
+}
+
+/** Says which database it is, and then what came of the work. */
+async function on(work: (db: Pool) => Promise<string[]>) {
+  const { db, where, close } = await database()
+  try {
+    say(`库：${where}`)
+    for (const line of await work(db)) say(line)
+  } finally {
+    await close()
+  }
 }
 
 /** Official files by commit, from GitHub, kept on disk because a commit never changes. */
@@ -126,7 +146,7 @@ async function sync() {
     const left = p.entries.gone.length + p.files.gone.length + p.tracks.gone.length + p.maps.gone.length
     if (left && !remove) say('清单里没有了的先留着。要一起删，加上 --remove')
     if (!total(p, remove)) say('和库里一样，不用写。')
-    else if (!flag('write')) say('还没有写。看过没问题，在后面加上 --write 再跑一遍。')
+    else if (!flag('write')) say(NOT_YET)
     else {
       await write(db, p, rows, have, seeds, remove)
       say('写好了。')
@@ -170,23 +190,42 @@ try {
     await keep(db, '.local/backup', say).finally(() => db.end())
   } else if (command === 'restore') {
     if (!folder || !existsSync(join(folder, 'next'))) throw new Refused('要写明是哪个备份文件夹')
-    const { db, where, close } = await database()
-    try {
-      say(`库：${where}`)
-      if (flag('write')) {
-        for (const line of await putBack(db, resolve(folder))) say(line)
-        say('换回去了。')
-      } else say('会把新表整个换成这份备份里的样子，旧表不动。确定的话，加上 --write 再跑一遍。')
-    } finally {
-      await close()
-    }
+    const part = flag('desk') ? 'desk' : 'next'
+    if (part === 'desk' && flag('online'))
+      throw new Refused(
+        '--desk 只能用在这台电脑上的库。线上的账号加不了也删不了别人交来的东西，真要恢复线上，得另外想办法',
+      )
+    if (!existsSync(join(folder, part))) throw new Refused('这份备份里没有交来的东西，那时候还没有这几张表')
+    await on(async (db) =>
+      flag('write')
+        ? [...(await putBack(db, resolve(folder), part)), '换回去了。']
+        : [
+            part === 'desk'
+              ? '会把总开关和交来的东西整个换成这份备份里的样子，别的表不动。确定的话，加上 --write 再跑一遍。'
+              : '会把新表整个换成这份备份里的样子，旧表和交来的东西不动。确定的话，加上 --write 再跑一遍。',
+          ],
+    )
+  } else if (command === 'desk') {
+    if (folder && !Object.hasOwn(MODES, folder)) throw new Refused('总开关只有三档：off、paused、open')
+    await on((db) => (folder ? turn(db, folder as Mode, flag('write')) : desk(db)))
+  } else if (command === 'waiting') {
+    if (given.length !== 1) throw new Refused('要写明导出到哪个文件夹，路径里有空格就放在一对引号里')
+    await on((db) => waiting(db, resolve(folder)))
+  } else if (command === 'played') {
+    if (!folder) throw new Refused('要写明是哪几条，写它们的编号')
+    await on((db) => played(db, given, flag('write')))
+  } else if (command === 'failed') {
+    if (given.length !== 2) throw new Refused('要写明编号和原因，原因放在一对引号里')
+    await on((db) => failed(db, folder, second, flag('write')))
   } else
     throw new Refused(
-      '可用的命令：sync <清单文件夹>，history <官方仓库副本>，account <项目编号> <地区>，backup，restore <备份文件夹>',
+      '可用的命令：sync <清单文件夹>，history <官方仓库副本>，account <项目编号> <地区>，backup，' +
+        'restore <备份文件夹>，desk [off|paused|open]，waiting <空文件夹>，played <编号>…，failed <编号> "<原因>"',
     )
 } catch (e) {
   if (e instanceof Refused) {
     console.error('没有写：' + e.message)
-    process.exitCode = 1
+    // Once nothing is left to do, the embedded database ends the process with 0, whatever was set before.
+    process.once('exit', () => (process.exitCode = 1))
   } else throw e
 }

@@ -3,9 +3,9 @@
 // Not kept: the files themselves. They are fetched from GitHub by commit when somebody needs them.
 import type { Pool } from 'pg'
 import {
-  READ,
   fingerprints,
   flat,
+  readOf,
   roomOf,
   rooms,
   signature,
@@ -51,7 +51,7 @@ export function credit(title: string, author: string) {
 }
 /** The files a text asks for with `Read`. */
 export const readNames = (lines: string[]) =>
-  [...new Set(lines.map((l) => READ.exec(l)?.[1]).filter((n) => n !== undefined))].map((n) => n + '.tas')
+  [...new Set(lines.map((l) => readOf(l)?.[0]).filter((n) => n !== undefined))].map((n) => n + '.tas')
 /** A file with everything it reads. `get` returns null for a file that is not there. */
 export async function gather(path: string, get: (path: string) => Promise<string | null>) {
   const main = await get(path)

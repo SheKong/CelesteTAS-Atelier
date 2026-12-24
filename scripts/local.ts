@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { DB, pool } from '../server/store.js'
 
 export async function migrate(db: DB) {
-  for (const file of ['001.sql', '002-next.sql'])
+  for (const file of ['001.sql', '002-next.sql', '003-desk.sql'])
     await db.pool.query(readFileSync(new URL('../migrations/' + file, import.meta.url), 'utf8'))
 }
 
@@ -34,7 +34,9 @@ async function viaPgCtl(databaseDir: string, port: number, persistent: boolean) 
   }
 }
 
-export async function local(port = 55671, persistent = false) {
+/** Another working copy beside this one needs a port of its own. */
+export const PORT = Number(process.env.DB_PORT || 55671)
+export async function local(port = PORT, persistent = false) {
   if (process.env.VERCEL || process.env.NODE_ENV === 'production')
     throw Error('Local fixtures are disabled in production')
   mkdirSync('.local', { recursive: true })

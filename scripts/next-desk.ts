@@ -1,0 +1,218 @@
+// What visitors sent in, for those who look after the site: the main switch, the files that still have to
+// run in the real game, and how that went. This is all the account of this computer may do with them (see
+// the end of migrations/003-desk.sql).
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
+import type { Pool, PoolClient } from 'pg'
+import { HIDDEN, LIMITS, type Event, type Kind, type Mode, type Stage } from '../next/desk.js'
+import { here } from '../next/time.js'
+import { hash, now } from '../server/core.js'
+import type { Entry } from '../server/next-data.js'
+import { moment } from '../server/next-official.js'
+import { Refused } from './next-build.js'
+
+export const MODES: Record<Mode, string> = {
+  off: '关着，网站和没有交稿的时候一样',
+  paused: '暂停，能登录能看，不收新的',
+  open: '开着，能登录，能交',
+}
+const STAGES = { waiting: '还没审', returned: '退回了', withdrawn: '撤回了' }
+export const NOT_YET = '还没有写。看过没问题，在后面加上 --write 再跑一遍。'
+type Row = {
+  id: string
+  kind: Kind
+  stage: Stage
+  played: boolean
+  d: { entry: Entry; sender: string }
+  sha: string
+}
+
+/** These tables came later than the others. */
+export const hasDesk = async (db: Pool | PoolClient): Promise<boolean> =>
+  (await db.query("select to_regclass('atelier_desk.submissions') is not null as ok")).rows[0].ok
+/** All of it or nothing. */
+async function run<T>(db: Pool, write: boolean, work: (sql: PoolClient) => Promise<T>) {
+  if (!(await hasDesk(db))) throw new Refused('库里还没有交稿的表。先跑 migrations/003-desk.sql')
+  const sql = await db.connect()
+  try {
+    await sql.query(write ? 'begin' : 'begin read only')
+    const out = await work(sql)
+    await sql.query('commit')
+    return out
+  } catch (e) {
+    await sql.query('rollback')
+    throw e
+  } finally {
+    sql.release()
+  }
+}
+/** Pages are kept under this number, so it goes up when they are to look different. */
+const changed = (sql: PoolClient) => sql.query('update atelier_next.state set rev=rev+1')
+const event = (e: Omit<Event, 'at'>) => JSON.stringify({ at: moment(now()), ...e } satisfies Event)
+/** What somebody wrote, on one line and without anything a terminal would act on. */
+const plain = (s: string) => s.replace(new RegExp(`(?:\\s|${HIDDEN.source})+`, 'g'), ' ').trim()
+/** With the start of the checksum: somebody may have sent another file since the one that was run. */
+const line = ({ id, sha, d: { entry: e, sender } }: Row) =>
+  `  ${id}：${e.chapter} ${e.rooms.join('、')}，-${e.frames}f，${plain(sender)} 交的，SHA-256 ${sha.slice(0, 12)}`
+
+export const desk = (db: Pool) =>
+  run(db, false, async (sql) => {
+    const { mode, ...n } = (
+      await sql.query(`select (select mode from atelier_desk.state) as mode,
+        count(*) filter(where stage='waiting') as waiting,
+        count(*) filter(where stage='returned') as returned,
+        count(*) filter(where stage='withdrawn') as withdrawn,
+        count(*) filter(where stage='listed') as listed,
+        count(*) filter(where stage='listed' and kind='tas' and not played) as unplayed,
+        count(*) filter(where played) as played,
+        count(*) filter(where stage='listed' and kind='lead') as leads
+        from atelier_desk.submissions`)
+    ).rows[0]
+    return [
+      `总开关：${mode}，${MODES[mode as Mode]}`,
+      `待审 ${n.waiting}，退回 ${n.returned}，撤回 ${n.withdrawn}`,
+      `在列表里 ${n.listed}：待实机 ${n.unplayed}，实机验过 ${n.played}，线索 ${n.leads}`,
+    ]
+  })
+export const turn = (db: Pool, mode: Mode, write: boolean) =>
+  run(db, write, async (sql) => {
+    const { mode: was } = (await sql.query('select mode from atelier_desk.state')).rows[0]
+    if (was === mode) return [`总开关本来就是 ${mode}，不用拨。`]
+    if (write) {
+      await sql.query('update atelier_desk.state set mode=$1', [mode])
+      await changed(sql)
+    }
+    return [`总开关：${was} -> ${mode}，${MODES[mode]}`, write ? '拨好了。' : NOT_YET]
+  })
+
+/** The files with these numbers. If one of them is something else, nothing is done with the others.
+ *  `again`: those that are marked as played count too. */
+async function files(sql: PoolClient, ids: string[], write: boolean, again = false) {
+  const rows: Row[] = (
+    await sql.query(
+      `select id,kind,stage,played,d,sha from atelier_desk.submissions
+       where id=any($1) order by id${write ? ' for update' : ''}`,
+      [ids],
+    )
+  ).rows
+  const wrong = [...new Set(ids)].flatMap((id) => {
+    const r = rows.find((r) => r.id === id)
+    if (!r) return [`交来的里没有 ${id}`]
+    if (r.kind === 'lead') return [`${id} 是线索，没有文件`]
+    if (r.stage !== 'listed') return [`${id} ${STAGES[r.stage]}，不在列表里`]
+    return r.played && !again ? [`${id} 已经标过了`] : []
+  })
+  if (wrong.length) throw new Refused(wrong.join('；'))
+  return rows
+}
+export const played = (db: Pool, ids: string[], write: boolean) =>
+  run(db, write, async (sql) => {
+    const rows = await files(sql, ids, write)
+    if (write) {
+      await sql.query(
+        'update atelier_desk.submissions set played=true,rev=rev+1,log=log||$2::jsonb where id=any($1)',
+        [ids, event({ what: 'played' })],
+      )
+      await changed(sql)
+    }
+    return ['标成实机验过：', ...rows.map(line), write ? '标好了。' : NOT_YET]
+  })
+export async function failed(db: Pool, id: string, why: string, write: boolean) {
+  const reason = plain(why)
+  const [min, max] = LIMITS.reason
+  const n = [...reason].length
+  if (n < min || n > max) throw new Refused(`原因要 ${min} 到 ${max} 个字，这里是 ${n} 个`)
+  return run(db, write, async (sql) => {
+    const rows = await files(sql, [id], write, true)
+    if (write) {
+      await sql.query(
+        `update atelier_desk.submissions
+         set stage='returned',played=false,listed=null,rev=rev+1,log=log||$2::jsonb where id=$1`,
+        [id, event({ what: 'failed', reason })],
+      )
+      await changed(sql)
+    }
+    return [
+      '从列表里撤下，退回给交的人：',
+      ...rows.map(line),
+      `  原因：${reason}`,
+      write ? '退回了。' : NOT_YET,
+    ]
+  })
+}
+
+/** Where a file goes in the folder. Neither part can lead out of it, and Windows takes both: it has names
+ *  that are devices, and a colon means something else there. */
+export function spot(id: string, name: string) {
+  if (!/^[0-9][a-z0-9-]{3,79}$/.test(id)) throw new Refused(`这个编号不能当文件夹名：${plain(id)}`)
+  const stem = name
+    .replace(/\.tas$/i, '')
+    .replace(/[^\w-]+/g, '_')
+    .slice(0, 80)
+  return `${id}/${/^(con|prn|aux|nul|com\d|lpt\d|)$/i.test(stem) ? '_' : ''}${stem}.tas`
+}
+/** One file in the list for whoever runs them, who knows some of these names from fastest.json. */
+function about({ id, sha, d: { entry: e, sender } }: Row) {
+  const { name, time, frames, needs } = e.download!
+  return {
+    编号: id,
+    章: e.chapter,
+    房间: e.rooms,
+    省几帧: e.frames,
+    文件: spot(id, name),
+    'SHA-256': sha,
+    计时: { 种类: e.base.timing, 时间: time, 帧: frames },
+    改自: { 文件: e.base.file, 提交: e.base.commit, 日期: e.base.date, 帧: e.base.frames },
+    附属文件: needs,
+    说明: e.how,
+    归属: e.by,
+    交的人: sender,
+  }
+}
+const told = (a: ReturnType<typeof about>, i: number) => `
+${i + 1}. ${a.章} ${a.房间.join('、')}，-${a.省几帧}f
+   编号：${a.编号}
+   文件：${a.文件}
+   计时：${a.计时.时间}（${a.计时.帧} 帧，${a.计时.种类}）
+   改自：官方版 ${a.改自.文件}，${here(a.改自.日期)[0]}，提交 ${a.改自.提交}
+${a.附属文件.length ? `   要放在一起：官方那次提交里的 ${a.附属文件.join('、')}\n` : ''}   说明：${plain(a.说明)}
+   归属：${plain(a.归属.join('、'))}
+   交的人：${plain(a.交的人)}
+   SHA-256：${a['SHA-256']}
+`
+/** The file, if it is what its checksum says. */
+function unpack(body: Buffer | null, sha: string) {
+  try {
+    const text = gunzipSync(body!)
+    return hash(text) === sha ? text : null
+  } catch {
+    return null
+  }
+}
+/** Copies the files that wait for the real game into an empty folder. */
+export async function waiting(db: Pool, dir: string) {
+  if (existsSync(dir) && (!statSync(dir).isDirectory() || readdirSync(dir).length))
+    throw new Refused(`${dir} 里已经有东西了，换一个空文件夹`)
+  const rows: (Row & { body: Buffer | null })[] = await run(db, false, async (sql) => {
+    const found = await sql.query(`select id,d,sha,body from atelier_desk.submissions
+      where stage='listed' and kind='tas' and not played order by listed,id`)
+    return found.rows
+  })
+  if (!rows.length) return ['没有待实机的文件。']
+  const list = rows.map(about)
+  const texts = rows.map(({ id, sha, body }) => {
+    const text = unpack(body, sha)
+    if (!text) throw new Refused(`${id}：库里的文件和它的 SHA-256 对不上`)
+    return text
+  })
+  mkdirSync(dir, { recursive: true })
+  const put = (path: string, text: string | Buffer) => writeFileSync(join(dir, path), text, { flag: 'wx' })
+  list.forEach((a, i) => {
+    mkdirSync(join(dir, a.编号))
+    put(a.文件, texts[i])
+  })
+  put('清单.json', JSON.stringify(list, null, 2) + '\n')
+  put('清单.txt', `进了列表、待实机的文件，${list.length} 份\n${list.map(told).join('')}`)
+  return [`导出了 ${list.length} 份，在 ${dir}`, ...rows.map(line)]
+}

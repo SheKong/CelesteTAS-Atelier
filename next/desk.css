@@ -1,0 +1,148 @@
+/* Sending in, what was sent, and deciding on it. The rest of the look is in style.css. */
+
+/* What somebody wrote can be one long word. */
+body {
+  overflow-wrap: break-word;
+}
+
+/* Red: it came back. Only an outline: it was taken back. */
+[data-s='back'] {
+  --tb: light-dark(#ffe3e0, #4a1d1b);
+  --te: light-dark(#f0b5af, #2f100f);
+  --tc: light-dark(#8f1510, #ffb0a9);
+}
+[data-s='gone'] {
+  --tb: transparent;
+  --te: var(--line);
+  --tc: var(--edge);
+  color: var(--sub);
+}
+.row[data-s='gone']:not(:hover) {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.st.idle::before {
+  border-color: var(--edge);
+}
+.st.back::before {
+  border-color: var(--red);
+  background: var(--red);
+}
+.st.gone {
+  color: inherit;
+}
+.st.gone::before {
+  border-color: var(--same);
+}
+.stc .mk {
+  white-space: normal;
+}
+@media (min-width: 900px) {
+  .nowho :is(.row, .lh) {
+    grid-template-columns: 156px 92px 100px minmax(0, 1fr) 74px;
+  }
+}
+
+/* Forms */
+.form select {
+  width: 100%;
+}
+.res .form {
+  padding: 0 0 6px;
+  box-shadow: none;
+}
+.send {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 0;
+}
+[aria-invalid='true'] {
+  border-color: var(--red);
+}
+.said {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0;
+}
+.said:empty,
+.do:empty,
+.hero .fr:empty {
+  display: none;
+}
+.again {
+  color: var(--ink);
+}
+
+/* One of them: where it is at and what can be done, then what there is to know */
+.desk > .said {
+  margin: 0;
+  padding-top: 12px;
+}
+.desk .facts {
+  border: 0;
+  padding: 0 0 10px;
+}
+.desk small {
+  color: var(--sub);
+  font-size: 13px;
+}
+.desk ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.desk li {
+  display: block;
+  border: 0;
+  padding: 2px 0;
+}
+.desk .note {
+  padding-bottom: 8px;
+}
+:is(.desk, .older) summary {
+  cursor: pointer;
+  padding-block: 10px;
+}
+.desk code {
+  font: 13px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+.no {
+  padding-bottom: 14px;
+}
+.no label {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+.no small {
+  font-weight: 400;
+}
+.no div {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.no textarea {
+  min-height: 44px;
+  field-sizing: content;
+}
+.no .err {
+  margin: 0;
+}
+@media (min-width: 700px) {
+  .no div {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .no button {
+    grid-area: 1/2;
+  }
+}
+.sure {
+  background: var(--red);
+  border-color: var(--red);
+  color: light-dark(#fff, #10142a);
+}

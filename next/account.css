@@ -1,0 +1,187 @@
+/* The corner at the top right: a key in the night sky, with the name of who is signed in. It takes what the
+   rest of the bar leaves, and a long name ends in dots. */
+.corner {
+  flex: 1 1 120px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+}
+.corner .trial {
+  flex: none;
+}
+@media (max-width: 699px) {
+  .corner {
+    padding-inline-start: 12px;
+  }
+}
+/* Room for a short name beside the pages */
+@media (min-width: 700px) and (max-width: 799px) {
+  .top-bar:has(#who:not([hidden])),
+  .top-bar:has(#who:not([hidden])) nav {
+    gap: 0 12px;
+  }
+}
+#who {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 44px;
+  max-width: 240px;
+  height: 34px;
+  padding: 0 12px;
+  color: #fff;
+  font-size: 15px;
+  white-space: nowrap;
+  text-decoration: none;
+  background: #ffffff1f;
+  border: 1px solid #ffffff52;
+  border-radius: 6px;
+  box-shadow: 0 2px 0 #0000005c;
+}
+/* As easy to hit as the other keys */
+#who::after {
+  content: '';
+  position: absolute;
+  inset: -6px 0;
+}
+#who:hover {
+  border-color: #ffffffb3;
+}
+#who:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+#who[aria-current='page'] {
+  border-color: #ffd766;
+}
+#who b {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* How many wait for the reader */
+:is(#who, .ways) i {
+  flex: none;
+  display: inline-block;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: #ffd766;
+  color: #4f3900;
+  font: 700 14px/20px var(--num);
+  text-align: center;
+}
+
+/* Signing in, and the account */
+.doors,
+.ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 14px;
+  max-width: 760px;
+}
+:is([data-page='door'], [data-page='me']) :is(.alert, .form) {
+  max-width: 760px;
+  margin-bottom: 14px;
+}
+.doors .form {
+  margin: 0;
+}
+:is([data-page='door'], [data-page='me']) .hero b {
+  overflow-wrap: anywhere;
+}
+.acc h2 {
+  margin: 14px 0 8px;
+}
+.acc p:empty {
+  display: none;
+}
+.acc .do {
+  align-items: center;
+  gap: 8px 16px;
+  margin: 16px 0 0;
+}
+.acc .do + .sub {
+  margin: 14px 0 0;
+}
+.acc .do a:not(.btn) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+.acc .note {
+  margin: 18px 0 0;
+  font-size: 14px;
+}
+/* A name, what it is for, the field and what is wrong with it. Two beside each other share these lines. */
+.fld {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 4;
+}
+.fld label {
+  grid-row: 1;
+}
+.fld .sub {
+  grid-row: 2;
+  margin-bottom: 6px;
+}
+.fld > :is(input, .pw) {
+  grid-row: 3;
+}
+.fld .err {
+  grid-row: 4;
+}
+.fld input[aria-invalid='true'] {
+  border-color: var(--red);
+}
+@media (min-width: 700px) {
+  .pairs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 20px;
+  }
+  /* The new password and the same again stand side by side. */
+  .pairs .fld:nth-last-child(2) {
+    grid-column: 1;
+  }
+}
+.pw {
+  display: flex;
+}
+.pw input {
+  position: relative;
+  border-radius: 6px 0 0 6px;
+}
+.pw input:is(:focus-visible, [aria-invalid='true']) {
+  z-index: 1;
+}
+.pw button {
+  flex: none;
+  margin-inline-start: -1px;
+  border-color: var(--edge);
+  border-radius: 0 6px 6px 0;
+  box-shadow: none;
+}
+/* On one line where there is room: it can hold hyphens, and a break after one looks like a hyphenated word. */
+#code {
+  margin: 0;
+  max-width: none;
+  font: clamp(13px, 3.6vw, 18px) / 1.5 var(--mono);
+  word-break: break-all;
+  user-select: all;
+}
+.leave {
+  align-items: center;
+}
+.leave .err {
+  margin: 0;
+}
+.ways .btn {
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 54px;
+}

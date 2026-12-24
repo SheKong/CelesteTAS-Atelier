@@ -11,22 +11,16 @@ import { DiscordFailure, discordOAuth } from './discord.js'
 import { passwordAuth } from './password.js'
 import { intake } from './intake.js'
 import { nextRoutes } from './next.js'
+import { authenticate, requestBody, source } from './session.js'
 import type { Fetch } from './next-official.js'
 
-function authenticate(db: Store, ctx: Context): Actor | undefined {
-  const header = ctx.req.header('Authorization')
-  const key = header ? header.match(/^Bearer (\S+)$/)?.[1] : getCookie(ctx, 'atelier')
-  if (!header && !key) return
-  const token = key && db.find('tokens', hash(key))
-  if (!header && (!token || Date.parse(token.expires) <= Date.now() || token.revoked)) return
-  check(
-    token && !!token.agent === !!header && !token.revoked && Date.parse(token.expires) > Date.now(),
-    'TOKEN_REVOKED',
-    401,
-  )
-  const agent = token.agent ? db.get('agents', token.agent) : undefined
-  check(!agent?.revoked && (!agent || agent.owner === token.owner), 'TOKEN_REVOKED', 401)
-  return { user: db.get('accounts', token.owner), token, agent }
+/** Somebody who signs in from a page of the new site goes back there. The page travels with the state: what
+ *  stands behind its #, never a whole address, so it can not lead anywhere else. */
+const PLACE = /^(?!login|register|recover)[a-z0-9-]{1,160}$/i
+const placeOf = (state = '') => {
+  const at = state.indexOf('.')
+  const to = state.slice(at + 1)
+  return at < 0 ? undefined : PLACE.test(to) ? to : 'home'
 }
 // A readable marker beside the HttpOnly session cookie. It holds no secret and grants nothing: the
 // page reads it to decide whether to ask for /me at all, so signed-out visitors no longer get a 401.
@@ -54,30 +48,6 @@ function issueSession(db: Store, ctx: Context, userId: string, method: 'demo' | 
     maxAge: 604800,
   })
   markSignedIn(ctx)
-}
-function source(c: Context) {
-  return process.env.VERCEL
-    ? c.req.header('x-vercel-forwarded-for') || c.req.header('x-forwarded-for') || 'anon'
-    : 'localhost'
-}
-async function requestBody(ctx: Context, max: number) {
-  const reader = ctx.req.raw.body?.getReader(),
-    chunks: Uint8Array[] = []
-  let size = 0
-  while (reader) {
-    const { value, done } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    check(size <= max, 'LIMIT_EXCEEDED', 413, { limit: max })
-    chunks.push(value)
-  }
-  if (!size) return {}
-  check(ctx.req.header('content-type')?.startsWith('application/json'))
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString())
-  } catch {
-    throw new Problem('INVALID_INPUT', 400)
-  }
 }
 /** `github` stands in for the network in tests. */
 export function makeApp(db: DB, origin: string, devUsers?: string[], github?: Fetch) {
@@ -108,9 +78,13 @@ export function makeApp(db: DB, origin: string, devUsers?: string[], github?: Fe
               fields: e.issues.map((i) => ({ path: i.path, message: i.message })).slice(0, 5),
             })
           : new Problem('TEMPORARILY_UNAVAILABLE', 503)
-    const auth = ctx.req.path.startsWith('/api/auth/')
+    const next = ctx.req.path === '/api/next/login'
+    const auth = next || ctx.req.path.startsWith('/api/auth/')
     if (!auth && demo && err.code === 'TEMPORARILY_UNAVAILABLE') console.error(e)
     const request_id = ctx.res.headers.get('X-Request-ID') || uid('req')
+    // Which kind of failure, never its text: that can hold what somebody wrote.
+    if (!demo && !(e instanceof Problem || e instanceof ZodError) && ctx.req.path.startsWith('/api/next/'))
+      console.error('Atelier', { request_id, name: e.name, code: (e as { code?: unknown }).code })
     if (err.status === 429) ctx.header('Retry-After', String(err.details.retry_after))
     if ([403, 409, 503].includes(err.status) && !ctx.req.path.startsWith('/api/next/'))
       await db.pool
@@ -122,6 +96,11 @@ export function makeApp(db: DB, origin: string, devUsers?: string[], github?: Fe
       const status = err instanceof DiscordFailure ? err.upstreamStatus : undefined
       if (!demo && err.status >= 500)
         console.warn('Atelier OAuth', { request_id, stage, reason, upstream_status: status })
+      const to = next ? ctx.req.query('to') : placeOf(ctx.req.query('state'))
+      if (to !== undefined || next) {
+        const back = to && PLACE.test(to) ? '-to-' + to : ''
+        return ctx.redirect(`${origin}/next#login-${reason}${back}`, 303)
+      }
       if (ctx.req.header('accept')?.includes('text/html')) {
         const params = new URLSearchParams({ stage, reason, request_id })
         if (status) params.set('status', String(status))
@@ -179,8 +158,8 @@ export function makeApp(db: DB, origin: string, devUsers?: string[], github?: Fe
     return c.json({ ok: true })
   })
   const oauth = discordOAuth(origin, demo)
-  app.get('/api/auth/login', (c) => {
-    const state = uid('oauth')
+  function discord(c: Context, to?: string) {
+    const state = uid('oauth') + (to === undefined ? '' : '.' + to)
     const destination = oauth.authorize(state)
     setCookie(c, 'oauth_state', state, {
       httpOnly: true,
@@ -190,7 +169,14 @@ export function makeApp(db: DB, origin: string, devUsers?: string[], github?: Fe
       path: '/',
     })
     return c.redirect(destination)
-  })
+  }
+  app.get('/api/auth/login', (c) => discord(c))
+  const { on } = nextRoutes(app, db, origin, github, devUsers)
+  // The same sign-in, from a page of the new site and back to it.
+  app.get(
+    '/api/next/login',
+    on(async (c) => discord(c, placeOf('.' + (c.req.query('to') ?? '')))),
+  )
   app.get('/api/auth/callback', async (c) => {
     const { state, code, error } = c.req.query()
     if (!state || getCookie(c, 'oauth_state') !== state)
@@ -211,9 +197,9 @@ export function makeApp(db: DB, origin: string, devUsers?: string[], github?: Fe
         })
       issueSession(d, c, user.id, 'discord')
     })
-    return c.redirect(origin + '/me')
+    const to = placeOf(state)
+    return c.redirect(origin + (to === undefined ? '/me' : '/next#' + to))
   })
-  nextRoutes(app, db.pool, origin, github)
   app.all('/api/v1/*', async (c) => {
     const req = c.req,
       path = req.path.slice(8),

@@ -31,7 +31,16 @@ import {
   type Text,
 } from '../server/next-official.js'
 import type { Base, Chapter, Entry, Ours, TrackInfo } from '../server/next-data.js'
-import { apply, diff, whole, type Block as Change, type Files } from './next-diff.js'
+import {
+  apply,
+  diff,
+  played,
+  shape,
+  startsOf,
+  whole,
+  type Block as Change,
+  type Files,
+} from '../server/next-diff.js'
 import { cut, mapOf, type RoomMap, type Track } from './next-routes.js'
 
 /** Raise this when the way routes are cut changes, so that a sync replaces the pieces. */
@@ -91,9 +100,6 @@ const names = (label: string, known: Set<string>) =>
   [...new Set(label.split(/[^\w-]+/).filter((w) => known.has(w)))].sort()
 /** `r-01 前一处` is the first of two changes in r-01. */
 const partOf = (label: string) => /\s(\S*处)$/.exec(label)?.[1]
-const inBlock = (b: Change, file: string, from: number, length: number) =>
-  b.file === file && from <= b.from && b.from <= from + length
-const shift = (blocks: Change[]) => blocks.reduce((n, b) => n + b.new.length - b.old.length, 0)
 const gzip = (o: unknown) => gzipSync(JSON.stringify(o), { level: 9 })
 
 type Spot = Pick<Entry, 'rooms' | 'part' | 'frames' | 'after'>
@@ -196,39 +202,6 @@ export async function build(
     must(all[timing], `${chapter}：官方文件里没有计时`)
     return { ...all[timing], timing, file: path, commit, date: moment(date), by, text }
   }
-  /** How far into the chapter a line is played. */
-  const played = (f: Files) => {
-    const at = new Map<string, number>()
-    flat(f.lines, f.reads, f.name).forEach(([, file, line], i) => {
-      if (!at.has(file + line)) at.set(file + line, i)
-    })
-    return (file: string, line: number) => at.get(file + line) ?? 0
-  }
-  /** Where the changed rooms sit, and their keys before and after. */
-  const shape = (f: Files, blocks: Change[]) => {
-    const was = rooms(flat(f.lines, f.reads, f.name))
-    const done = apply(f, blocks)
-    const now = new Map(fingerprints(rooms(flat(done.lines, done.reads, done.name))))
-    const changed = was.filter((r) => now.get(r.id) !== r.h)
-    return {
-      rooms: [...new Set(changed.map((r) => r.id.split('#')[0]))],
-      before: changed.map((r): Fingerprint => [r.id, r.h]),
-      after: changed.map((r): Fingerprint => [r.id, now.get(r.id)!]),
-      places: Object.fromEntries(
-        changed.map((r) => [r.id, [r.file, r.line, r.raw.length] as [string, number, number]]),
-      ),
-    }
-  }
-  /** On which line of each changed room, as our chapter file has it, the change starts. */
-  const startsOf = (places: Entry['places'], own: Change[], all: Change[]) =>
-    Object.fromEntries(
-      Object.entries(places).map(([room, [file, line, length]]) => {
-        const inside = all.filter((b) => inBlock(b, file, line, length))
-        const first = own.filter((b) => inBlock(b, file, line, length)).sort((a, b) => a.from - b.from)[0]
-        return [room, first ? first.from - line + shift(inside.filter((b) => b.from < first.from)) : 0]
-      }),
-    )
-
   const entries: Entry[] = []
   const chapters: Chapter[] = []
   let total = 0

@@ -1,0 +1,51 @@
+// Who is asking, from where, and what they sent. Shared by the old site and the new one.
+import type { Context } from 'hono'
+import { getCookie } from 'hono/cookie'
+import { Problem, check, hash } from './core.js'
+import type { Actor } from './domain.js'
+import type { Store } from './store.js'
+
+/** What the request shows to say who sent it: the token of a program, or the session of a browser. */
+export function secretOf(ctx: Context) {
+  const header = ctx.req.header('Authorization')
+  return { header, key: header ? header.match(/^Bearer (\S+)$/)?.[1] : getCookie(ctx, 'atelier') }
+}
+/** `db` is the whole old site, or as much of it as this needs. */
+export function authenticate(db: Pick<Store, 'find' | 'get'>, ctx: Context): Actor | undefined {
+  const { header, key } = secretOf(ctx)
+  if (!header && !key) return
+  const token = key && db.find('tokens', hash(key))
+  if (!header && (!token || Date.parse(token.expires) <= Date.now() || token.revoked)) return
+  check(
+    token && !!token.agent === !!header && !token.revoked && Date.parse(token.expires) > Date.now(),
+    'TOKEN_REVOKED',
+    401,
+  )
+  const agent = token.agent ? db.get('agents', token.agent) : undefined
+  check(!agent?.revoked && (!agent || agent.owner === token.owner), 'TOKEN_REVOKED', 401)
+  return { user: db.get('accounts', token.owner), token, agent }
+}
+export function source(c: Context) {
+  return process.env.VERCEL
+    ? c.req.header('x-vercel-forwarded-for') || c.req.header('x-forwarded-for') || 'anon'
+    : 'localhost'
+}
+export async function requestBody(ctx: Context, max: number) {
+  const reader = ctx.req.raw.body?.getReader(),
+    chunks: Uint8Array[] = []
+  let size = 0
+  while (reader) {
+    const { value, done } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    check(size <= max, 'LIMIT_EXCEEDED', 413, { limit: max })
+    chunks.push(value)
+  }
+  if (!size) return {}
+  check(ctx.req.header('content-type')?.startsWith('application/json'))
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString())
+  } catch {
+    throw new Problem('INVALID_INPUT', 400)
+  }
+}

@@ -1,0 +1,681 @@
+// Sending things in, and looking at what was sent: whatever on the new site depends on who is asking.
+// Only this file reads atelier_desk.submissions. The public pages read the view atelier_desk.listed, which
+// has nothing in it that a reviewer did not let in. As long as the switch is off none of these addresses
+// exist.
+import { randomInt } from 'node:crypto'
+import { gunzipSync, gzipSync } from 'node:zlib'
+import type { Context, Hono } from 'hono'
+import type { PoolClient } from 'pg'
+import { flat, rooms, split } from '../next/core.js'
+import {
+  HIDDEN,
+  LIMITS,
+  type Event,
+  type Form,
+  type Kind,
+  type Me,
+  type Mine,
+  type Mode,
+  type Review,
+  type Sent,
+  type SentPage,
+  type Stage,
+} from '../next/desk.js'
+import { Problem, check, hash } from './core.js'
+import { admin, permit, type Actor } from './domain.js'
+import { already, fromFile, fromLead, type Known, type Made } from './next-check.js'
+import { visitor, type Brief, type Detail } from './next-data.js'
+import { CHAPTERS, moment, type Fetch } from './next-official.js'
+import { authenticate, requestBody, secretOf, source } from './session.js'
+import type { DB, Row as OldRow } from './store.js'
+
+/** What is kept about one submission besides its columns. After it was withdrawn only `entry` with the
+ *  rooms and the frames is left. */
+type Kept = {
+  entry: Brief & Detail
+  sender: string
+  agent?: string
+  video?: string
+  comments?: [line: number, text: string][]
+  bytes?: number
+  lines?: number
+}
+type Row = {
+  id: string
+  owner: string
+  agent: string | null
+  kind: Kind
+  stage: Stage
+  played: boolean
+  chapter: string
+  rev: number
+  sent: Date
+  listed: Date | null
+  d: Kept
+  log: (Event & { by?: string })[]
+  sha: string | null
+  body: Buffer | null
+}
+/** What the public side of the new site lends to this one. */
+export type Site = {
+  mode: () => Promise<Mode>
+  known: () => Promise<Omit<Known, 'github'>>
+  /** The page of an entry, as visitors see it or would see it. */
+  page: (e: Brief & Detail, uploaded: string) => Promise<NonNullable<SentPage['entry']>>
+}
+const COLUMNS = 'id,owner,agent,kind,stage,played,chapter,rev,sent,listed,d,log,sha'
+const DAY = 86400
+/** Bytes all submissions may take, and how many may wait: of one account, and altogether. */
+const ROOM = 60e6
+const WAITING = { own: 60, all: 500 }
+
+/* ---------- what is written into the form ---------- */
+const bad = (field: string, say: string): never => {
+  throw new Problem('BAD_FIELD', 422, { field, say })
+}
+function words(value: unknown, field: string, name: string, [min, max]: readonly [number, number]) {
+  if (typeof value !== 'string') return bad(field, `${name}没写。`)
+  const text = value.replace(/\r\n?/g, '\n')
+  if (HIDDEN.test(text)) bad(field, `${name}里有看不见的字符，重新打一遍。`)
+  const line = text.replace(/\s+/g, ' ').trim()
+  const n = [...line].length
+  if (!n) bad(field, `${name}没写。`)
+  if (n < min) bad(field, `${name}太短了，至少 ${min} 个字。`)
+  if (n > max) bad(field, `${name}最多 ${max} 个字，现在有 ${n} 个。`)
+  return line
+}
+const empty = (value: unknown) => value === undefined || value === null || value === ''
+/** The old site answers with a code only. Here every refusal says in a sentence what is wrong. */
+function inWords<T>(f: () => T, say: string): T {
+  try {
+    return f()
+  } catch (e) {
+    throw e instanceof Problem ? new Problem(e.code, e.status, { say, ...e.details }) : e
+  }
+}
+function address(value: unknown) {
+  if (empty(value)) return undefined
+  const text = words(value, 'video', '录像链接', [1, LIMITS.video])
+  const url = URL.canParse(text) ? new URL(text) : undefined
+  const fine =
+    url && /^https?:$/.test(url.protocol) && !url.username && !url.password && url.hostname.includes('.')
+  return fine && url.href.length <= LIMITS.video
+    ? url.href
+    : bad('video', '录像链接要是 http 或 https 开头的网址。')
+}
+const FIELDS = {
+  tas: ['kind', 'text', 'name', 'how', 'by', 'video', 'rev'],
+  lead: ['kind', 'chapter', 'rooms', 'how', 'by', 'gap', 'frames', 'tried', 'rev'],
+}
+function readForm(body: any) {
+  const kind: Kind = body?.kind
+  if (kind !== 'tas' && kind !== 'lead') return bad('kind', '没写交的是文件还是线索。')
+  const odd = Object.keys(body).find((k) => !FIELDS[kind].includes(k))
+  if (odd) bad(odd.slice(0, 40), '这份表单里有认不得的一栏。')
+  // From the top of the form to its end: the first thing that is wrong is the one that is told.
+  if (kind === 'lead') {
+    const { chapter, rooms: r } = body
+    if (!CHAPTERS.includes(chapter)) bad('chapter', '没选是哪一章。')
+    if (!Array.isArray(r) || !r.length || r.length > 4 || !r.every((x) => x && typeof x === 'string'))
+      bad('rooms', '没选是哪间房，最多写四间。')
+  }
+  const how = words(body.how, 'how', '怎么省的', LIMITS.how).replace(/[\s。．.；;，,、]+$/, '')
+  const shared = { how: how || bad('how', '怎么省的没写。'), by: words(body.by, 'by', '归属', LIMITS.by) }
+  if (kind === 'tas') {
+    if (typeof body.text !== 'string' || !body.text.trim()) bad('text', '没有文件。')
+    const name = typeof body.name === 'string' ? body.name.slice(0, 100) : ''
+    return { kind, ...shared, text: body.text as string, name, video: address(body.video) }
+  }
+  const { rooms, frames, tried = [] } = body
+  if (!empty(frames) && !(Number.isInteger(frames) && frames > 0 && frames <= LIMITS.frames))
+    bad('frames', `可能省几帧要写 1 到 ${LIMITS.frames} 的整数，不知道就空着。`)
+  const [many, long] = LIMITS.tried
+  if (!Array.isArray(tried) || tried.length > many) bad('tried', `试过什么最多写 ${many} 行。`)
+  const lines = (tried as unknown[]).filter((t) => !empty(t))
+  return {
+    kind,
+    ...shared,
+    chapter: body.chapter as string,
+    rooms: [...new Set(rooms as string[])],
+    frames: empty(frames) ? 0 : (frames as number),
+    gap: empty(body.gap)
+      ? undefined
+      : words(body.gap, 'gap', '还差多少', [1, LIMITS.gap]).replace(/[。.]+$/, ''),
+    tried: lines.map((t) => words(t, 'tried', '试过什么', [1, long])),
+  }
+}
+
+/* ---------- who may do what ---------- */
+/** `ids`: the account, and one that was merged into it. What that one sent belongs to the same person. */
+type Person = Actor & { ids: string[] }
+/** A program sees and changes only what it sent itself. */
+const own = (r: Pick<Row, 'owner' | 'agent'>, a: Person) =>
+  a.ids.includes(r.owner) && (!a.agent || r.agent === a.agent.id)
+/** Reviewers are the administrators, and only when they sit at a browser: a program never decides. */
+export const reviewer = (a?: Actor) => admin(a)
+const MADE_UP = /^tas_[\w-]{12}$/
+
+export function deskRoutes(
+  app: Hono,
+  db: DB,
+  origin: string,
+  github: Fetch,
+  site: Site,
+  /** On the computer of a developer: accounts to try. */
+  tryOut?: string[],
+) {
+  const rows = async <T>(sql: string, values: unknown[] = [], on: Pick<PoolClient, 'query'> = db.pool) =>
+    (await on.query(sql, values)).rows as T[]
+  async function tx<T>(f: (sql: PoolClient) => Promise<T>) {
+    const sql = await db.pool.connect()
+    try {
+      await sql.query('begin')
+      const out = await f(sql)
+      await sql.query('commit')
+      return out
+    } catch (e) {
+      await sql.query('rollback')
+      throw e
+    } finally {
+      sql.release()
+    }
+  }
+  /** Something visitors see has changed: answers kept under the last number are out of date. */
+  const changed = (sql: PoolClient) => sql.query('update atelier_next.state set rev=rev+1')
+
+  /** Reads the few rows that say who it is, instead of the whole old site. The rules are the same. */
+  async function who(c: Context): Promise<Person | undefined> {
+    const { key } = secretOf(c)
+    const [row] = key
+      ? await rows<{ of: Record<string, OldRow | null>; merged: string[] | null }>(
+          `select json_build_object('tokens',t.d,'accounts',a.d,'agents',g.d) as of,
+             (select array_agg(e.d->>'target') from atelier.events e
+              where e.d->>'action'='merge_login' and e.d->>'owner'=a.id) as merged
+           from atelier.tokens t join atelier.accounts a on a.id=t.owner
+             left join atelier.agents g on g.id=t.agent where t.id=$1`,
+          [hash(key)],
+        )
+      : []
+    const find = (table: string, id: string) => {
+      const found = row?.of[table]
+      return found?.id === id ? found : undefined
+    }
+    const from = { find, get: (table: string, id: string) => find(table, id) ?? missing() }
+    const a = inWords(() => authenticate(from, c), '令牌不对，或者已经作废了。')
+    return a && { ...a, ids: [a.user.id, ...(row.merged ?? [])] }
+  }
+  async function form(c: Context, max: number) {
+    const say = '发来的不是一份 JSON，或者里面缺东西。'
+    const body = await requestBody(c, max).catch((e) => {
+      if (!(e instanceof Problem)) throw e
+      throw new Problem(e.code, e.status, {
+        ...e.details,
+        say: e.status === 413 ? '发来的东西太大了。' : say,
+      })
+    })
+    check(body && typeof body === 'object' && !Array.isArray(body), 'INVALID_INPUT', 422, { say })
+    return body
+  }
+  const missing = (): never => {
+    throw new Problem('NOT_FOUND', 404, { say: '没有这一条，可能已经撤了。' })
+  }
+  async function person(c: Context) {
+    const a = await who(c)
+    check(a, 'AUTH_REQUIRED', 401, { say: '要先登录。' })
+    await db.quota(a.user.id, 'desk-read', 240)
+    return a
+  }
+  /** Somebody who may change something. A browser says which page the request comes from. */
+  async function writer(c: Context) {
+    const a = await who(c)
+    check(a, 'AUTH_REQUIRED', 401, { say: '登录以后才能交。' })
+    check(a.agent || c.req.header('origin') === origin, 'SCOPE_DENIED', 403, { say: '要在本站的页面上做。' })
+    check(!a.user.suspended, 'SUSPENDED', 403, { say: '这个账号停用了，不能交，也不能改。' })
+    if (a.agent) inWords(() => permit(a, 'candidate:write'), '这个令牌没有“提交改法”的权限。')
+    return a
+  }
+  /** For an address that is only there while the switch is not off. */
+  const on = (f: (c: Context) => Promise<Response>) => async (c: Context) => {
+    if ((await site.mode()) === 'off') return c.notFound()
+    c.header('Access-Control-Allow-Origin', undefined) // for the eyes of one person
+    return f(c)
+  }
+
+  /* ---------- the account ---------- */
+  async function me(a?: Person): Promise<Me> {
+    if (!a)
+      return {
+        signed_in: false,
+        discord: !!process.env.DISCORD_CLIENT_ID && !tryOut,
+        ...(tryOut && { try: await toTry(tryOut) }),
+      }
+    const [n] = await rows<{ returned: number; waiting: number }>(
+      `select count(*) filter(where owner=any($1) and stage='returned')::int as returned,
+         count(*) filter(where owner<>all($1) and stage='waiting')::int as waiting from atelier_desk.submissions`,
+      [a.ids],
+    )
+    return {
+      signed_in: true,
+      name: a.user.name,
+      named: !MADE_UP.test(a.user.name),
+      reviewer: reviewer(a),
+      password: !!a.user.credentials,
+      suspended: !!a.user.suspended,
+      returned: n.returned,
+      ...(reviewer(a) && { waiting: n.waiting }),
+    }
+  }
+  const toTry = async (ids: string[]) =>
+    (
+      await rows<{ id: string; role: string }>(
+        "select id,d->>'role' as role from atelier.accounts where id=any($1) order by array_position($1,id)",
+        [ids],
+      )
+    ).map(({ id, role }) => ({ id, is: role === 'admin' ? ('reviewer' as const) : ('user' as const) }))
+
+  app.get(
+    '/api/next/me.json',
+    on(async (c) => c.json(await me(await who(c)))),
+  )
+  app.post(
+    '/api/next/me',
+    on(async (c) => {
+      const a = await writer(c)
+      check(!a.agent, 'SCOPE_DENIED', 403, { say: '名字要自己在网页上改，令牌改不了。' })
+      const body = await form(c, 1024)
+      const name = typeof body.name === 'string' ? body.name.trim().normalize('NFKC') : ''
+      const [min, max] = LIMITS.name
+      if (!/^[\p{L}\p{N}_-]+$/u.test(name) || [...name].length < min || [...name].length > max)
+        bad('name', `名字要 ${min} 到 ${max} 个字，只能用文字、数字、_ 和 -。`)
+      await db.quota(a.user.id, 'desk-name', 10, DAY)
+      await db.tx(true, (d) => {
+        const same = (x: OldRow) => x.id !== a.user.id && x.name.toLowerCase() === name.toLowerCase()
+        const say = '这个名字有人用了，换一个。'
+        check(!d.rows('accounts').some(same), 'NAME_TAKEN', 409, { field: 'name', say })
+        d.put('accounts', { ...d.get('accounts', a.user.id), name })
+      })
+      return c.json(await me(await who(c)))
+    }),
+  )
+
+  /* ---------- looking ---------- */
+  const time = (at: Date) => moment(at.toISOString())
+  function sent(r: Row, a: Person): Sent {
+    const { entry, sender, agent } = r.d
+    const back = r.stage === 'returned' ? r.log.findLast((e) => e.reason) : undefined
+    return {
+      id: r.id,
+      kind: r.kind,
+      stage: r.stage,
+      played: r.played,
+      rev: r.rev,
+      chapter: r.chapter,
+      rooms: entry.rooms,
+      frames: entry.frames,
+      how: entry.how ?? '',
+      by: entry.by?.[0] ?? '',
+      sender: sender ?? '',
+      agent,
+      mine: own(r, a),
+      sent: time(r.sent),
+      listed: r.listed ? time(r.listed) : undefined,
+      reason: back?.reason,
+    }
+  }
+  /** Only for its owner and for reviewers. For everybody else it does not exist. */
+  const visible = (r: Row | undefined, a: Person) =>
+    r && (own(r, a) || (reviewer(a) && r.stage !== 'withdrawn')) ? r : missing()
+  async function one(c: Context, a: Person, sql?: PoolClient) {
+    const [r] = await rows<Row>(
+      `select ${COLUMNS},body from atelier_desk.submissions where id=$1${sql ? ' for update' : ''}`,
+      [c.req.param('id')],
+      sql,
+    )
+    return visible(r, a)
+  }
+
+  app.get(
+    '/api/next/submissions.json',
+    on(async (c) => {
+      const a = await person(c)
+      const mine = await rows<Row>(
+        `select ${COLUMNS} from atelier_desk.submissions
+         where owner=any($1) and ($2::text is null or agent=$2) order by sent desc,id limit 200`,
+        [a.ids, a.agent?.id ?? null],
+      )
+      return c.json({ items: mine.map((r) => sent(r, a)) } satisfies Mine)
+    }),
+  )
+  app.get(
+    '/api/next/review.json',
+    on(async (c) => {
+      const a = await person(c)
+      check(reviewer(a), 'SCOPE_DENIED', 403, { say: '只有审核员能看。' })
+      const [waiting, listed] = await Promise.all([
+        rows<Row>(
+          `select ${COLUMNS} from atelier_desk.submissions where stage='waiting' order by sent,id limit 200`,
+        ),
+        rows<Row>(
+          `select ${COLUMNS} from atelier_desk.submissions where stage='listed' order by listed desc,id limit 100`,
+        ),
+      ])
+      return c.json({
+        waiting: waiting.map((r) => sent(r, a)),
+        listed: listed.map((r) => sent(r, a)),
+      } satisfies Review)
+    }),
+  )
+  app.get(
+    '/api/next/submissions/:id{[0-9][a-z0-9-]*\\.json}',
+    on(async (c) => c.json(await pageFor(c, await person(c)))),
+  )
+  /** Names can look alike, so a reviewer also sees which account it is. */
+  async function account(id: string) {
+    const [found] = await rows<{ since: string }>(
+      "select d->>'time' as since from atelier.accounts where id=$1",
+      [id],
+    )
+    return { id, since: found?.since && moment(found.since) }
+  }
+  async function pageFor(c: Context, a: Person): Promise<SentPage> {
+    const id = c.req.param('id')!.slice(0, -5)
+    const [found] = await rows<Row>(`select ${COLUMNS},body from atelier_desk.submissions where id=$1`, [id])
+    const r = visible(found, a)
+    const base = sent(r, a)
+    const log = r.log.map(({ at, what, reason }) => ({ at, what, reason }))
+    const may = own(r, a) && !a.user.suspended
+    const other = !a.ids.includes(r.owner)
+    const can = {
+      edit: may && (r.stage === 'waiting' || r.stage === 'returned'),
+      withdraw: may && r.stage !== 'withdrawn',
+      decide: reviewer(a) && other && (r.stage === 'waiting' || r.stage === 'listed'),
+    }
+    if (r.stage === 'withdrawn')
+      return { ...base, entry: null, comments: [], same_room: [], also_waiting: [], log, can }
+    const text = r.body ? gunzipSync(r.body).toString() : undefined
+    const { entry, video, comments = [], bytes, lines } = r.d
+    const page = await site.page(visitor({ ...r, sender: r.d.sender, entry }), base.listed ?? base.sent)
+    if (video) page.video = video
+    const url = `${origin}/api/next/submissions/${r.id}/file.tas`
+    if (text !== undefined) {
+      // Nobody else can fetch these keys yet, so they come along.
+      const played = new Map(rooms(flat(split(text), {}, r.chapter + '.tas')).map((x) => [x.id, x]))
+      for (const place of page.compare)
+        for (const v of place.versions)
+          if (v.id === 'new' && played.has(place.room))
+            Object.assign(v, { raw: played.get(place.room)!.raw, first: played.get(place.room)!.line })
+      if (page.download) page.download.url = url
+    }
+    const known = await site.known()
+    const entries = known.entries.filter((x) => x.id !== r.id)
+    const near = (list: string[]) => list.some((x) => entry.rooms.includes(x))
+    const others = reviewer(a)
+      ? await rows<{ id: string; rooms: string[] }>(
+          `select id,d->'entry'->'rooms' as rooms from atelier_desk.submissions
+           where stage='waiting' and chapter=$1 and id<>$2`,
+          [r.chapter, r.id],
+        )
+      : []
+    return {
+      ...base,
+      entry: page,
+      video,
+      ...(text !== undefined && {
+        text,
+        file: {
+          url,
+          name: entry.download!.name,
+          time: entry.download!.time,
+          frames: entry.download!.frames,
+          bytes: bytes ?? 0,
+          lines: lines ?? 0,
+          sha256: r.sha!,
+        },
+      }),
+      gap: entry.gap,
+      tried: entry.tried,
+      comments,
+      ...(reviewer(a) && {
+        account: await account(r.owner),
+        same: (entry.after && already(entry.after, r.chapter, { ...known, entries })) ?? [],
+      }),
+      same_room: entries.filter((x) => x.chapter === r.chapter && near(x.rooms)).map((x) => x.id),
+      also_waiting: others.filter((x) => near(x.rooms)).map((x) => x.id),
+      log,
+      can,
+    }
+  }
+  app.get(
+    '/api/next/submissions/:id{[0-9][a-z0-9-]*}/file.tas',
+    on(async (c) => {
+      const r = await one(c, await person(c))
+      if (!r.body) return missing()
+      const body = gunzipSync(r.body)
+      c.header('Content-Type', 'text/plain; charset=utf-8')
+      c.header(
+        'Content-Disposition',
+        `attachment; filename="${r.d.entry.download!.name.replace(/[^\w .-]/g, '_')}"`,
+      )
+      c.header('X-SHA256', r.sha!)
+      return c.body(new Uint8Array(body))
+    }),
+  )
+
+  /* ---------- sending ---------- */
+  /** Limits a person runs into are said in words. */
+  async function quota(
+    sql: PoolClient | undefined,
+    a: Person,
+    kind: string,
+    max: number,
+    seconds: number,
+    what: string,
+  ) {
+    await db.quota(a.user.id, kind, max, seconds, 1, sql).catch((e) => {
+      if (!(e instanceof Problem)) throw e
+      const left = Number(e.details.retry_after)
+      const wait =
+        left > 5400 ? `${Math.ceil(left / 3600)} 小时` : `${Math.max(1, Math.ceil(left / 60))} 分钟`
+      throw new Problem(e.code, e.status, { ...e.details, say: `${what}，${wait}以后再来。` })
+    })
+  }
+  /** Checks what was sent and works out its entry. Nothing is written yet. */
+  async function read(c: Context, a: Person) {
+    check((await site.mode()) === 'open', 'DESK_PAUSED', 503, { say: '现在暂停收稿，过一阵再来。' })
+    await quota(undefined, a, 'desk-try', 40, 600, '试得太勤了')
+    await db.quota(source(c), 'desk-try-ip', 200, 600)
+    const body = await form(c, LIMITS.file * 2)
+    const sent = readForm(body)
+    const known = { ...(await site.known()), github }
+    const made =
+      sent.kind === 'tas'
+        ? await fromFile(sent.text.replace(/^\uFEFF/, ''), sent.name, known)
+        : { entry: { ...(await fromLead(sent, known)), gap: sent.gap, tried: sent.tried } as Made }
+    const { chapter } = made.entry
+    const place = { map: chapter, category: 'main' } as unknown as OldRow
+    if (a.agent) inWords(() => permit(a, 'candidate:write', place), `这个令牌不能交 ${chapter}。`)
+    const { entry, ...found } = made
+    const kept: Omit<Kept, 'entry'> & { entry: Made & Pick<Brief, 'how' | 'by'> } = {
+      entry: { ...entry, how: sent.how, by: [sent.by] },
+      sender: a.user.name,
+      agent: a.agent?.name,
+      video: sent.kind === 'tas' ? sent.video : undefined,
+      ...found,
+    }
+    const file = sent.kind === 'tas' ? Buffer.from(sent.text.replace(/^\uFEFF/, '')) : null
+    return { kind: sent.kind, chapter, kept, file, rev: body.rev as unknown }
+  }
+  type Sending = Awaited<ReturnType<typeof read>>
+  /** The same thing twice, from the same person. Whether others sent it is not said, and a program is not
+   *  told what its owner did. */
+  async function twice(sql: PoolClient, a: Person, s: Sending, except = '') {
+    const { entry } = s.kept
+    const [old] = await rows<{ id: string }>(
+      `select id from atelier_desk.submissions where owner=any($1) and id<>$2 and kind=$3 and chapter=$4
+         and stage in ('waiting','listed') and d->'entry'->$5=$6::jsonb and ($7::text is null or agent=$7) limit 1`,
+      s.kind === 'tas'
+        ? [a.ids, except, s.kind, s.chapter, 'after', JSON.stringify(entry.after), a.agent?.id ?? null]
+        : [a.ids, except, s.kind, s.chapter, 'how', JSON.stringify(entry.how), a.agent?.id ?? null],
+      sql,
+    )
+    check(!old, 'ALREADY_SENT', 409, { ids: [old?.id], say: '你已经交过一样的了。' })
+  }
+  /** One after the other: what one person sends, and what reviewers decide. */
+  const lock = (sql: PoolClient, whose: string) =>
+    sql.query("select pg_advisory_xact_lock(hashtextextended('desk '||$1,0))", [whose])
+
+  app.post(
+    '/api/next/submissions',
+    on(async (c) => {
+      const a = await writer(c)
+      const s = await read(c, a)
+      const id = await tx(async (sql) => {
+        await lock(sql, a.user.id)
+        await twice(sql, a, s)
+        const [n] = await rows<{ own: number; all: number; listed: number; bytes: number }>(
+          `select count(*) filter(where owner=any($1) and stage='waiting')::int as own,
+             count(*) filter(where stage='waiting')::int as all,
+             count(*) filter(where owner=any($1) and stage='listed')::int as listed,
+             pg_total_relation_size('atelier_desk.submissions')::float8 as bytes from atelier_desk.submissions`,
+          [a.ids],
+          sql,
+        )
+        check(n.own < WAITING.own, 'TOO_MANY_WAITING', 409, {
+          say: `你有 ${n.own} 条还在等审核，先等审完一些再交。`,
+        })
+        check(n.all < WAITING.all && n.bytes < ROOM, 'DESK_FULL', 503, {
+          say: '等审核的已经堆满了，过几天再来。',
+        })
+        const max = a.user.admitted || n.listed ? 30 : 5
+        await quota(sql, a, 'desk', max, DAY, `一天最多交 ${max} 条，已经满了`)
+        const slug = s.kept.entry.rooms[0]
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+        const id = [s.chapter.toLowerCase(), slug.slice(0, 30), 'u' + code()].filter(Boolean).join('-')
+        await sql.query(
+          `insert into atelier_desk.submissions(id,owner,agent,kind,chapter,d,log,sha,body)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [id, a.user.id, a.agent?.id ?? null, s.kind, s.chapter, ...stored(id, s, a, [])],
+        )
+        return id
+      })
+      return c.json({ id, rev: 1 }, 201)
+    }),
+  )
+  const code = () =>
+    Array.from({ length: 5 }, () => 'abcdefghijkmnpqrstuvwxyz23456789'[randomInt(32)]).join('')
+  const stored = (id: string, s: Sending, a: Actor, log: Row['log']) => {
+    const event = { at: moment(new Date().toISOString()), what: 'sent' as const, by: a.user.id }
+    const d: Kept = { ...s.kept, entry: { ...s.kept.entry, id } }
+    return [
+      JSON.stringify(d),
+      JSON.stringify([...log, event]),
+      s.file && hash(s.file),
+      s.file && gzipSync(s.file, { level: 9 }),
+    ]
+  }
+  const stale = '这一份刚刚变过，刷新以后再看一遍。'
+  app.put(
+    '/api/next/submissions/:id{[0-9][a-z0-9-]*}',
+    on(async (c) => {
+      const a = await writer(c)
+      const mine = (r: Row) => {
+        if (!own(r, a)) return missing()
+        const listed = r.stage === 'listed'
+        check(r.stage !== 'withdrawn' && !listed, 'NOT_NOW', 409, {
+          say: listed ? '已经进列表了。要改的话，先撤回，再重新交。' : '已经撤回了，重新交一份。',
+        })
+        return r
+      }
+      mine(await one(c, a)) // before the file, which would be told that it is here already
+      const s = await read(c, a)
+      const rev = await tx(async (sql) => {
+        await lock(sql, a.user.id)
+        const r = mine(await one(c, a, sql))
+        check(r.rev === s.rev, 'CHANGED', 409, { say: stale })
+        if (r.kind !== s.kind || r.chapter !== s.chapter)
+          bad(s.kind === 'tas' ? 'text' : 'chapter', '换成了别的一章或者别的一种，撤回这一份，重新交。')
+        await twice(sql, a, s, r.id)
+        await quota(sql, a, 'desk-again', 20, DAY, '今天改得太多次了')
+        await sql.query(
+          `update atelier_desk.submissions set chapter=$2,d=$3,log=$4,sha=$5,body=$6,stage='waiting',
+             sent=now(),rev=rev+1 where id=$1`,
+          [r.id, s.chapter, ...stored(r.id, s, a, r.log)],
+        )
+        return r.rev + 1
+      })
+      return c.json({ id: c.req.param('id'), rev })
+    }),
+  )
+  app.post(
+    '/api/next/submissions/:id{[0-9][a-z0-9-]*}/withdraw',
+    on(async (c) => {
+      const a = await writer(c)
+      const { rev } = await form(c, 1024)
+      await tx(async (sql) => {
+        const r = await one(c, a, sql)
+        if (!own(r, a)) return missing()
+        if (r.stage === 'withdrawn') return
+        check(r.rev === rev, 'CHANGED', 409, { say: stale })
+        const { rooms, frames } = r.d.entry
+        const log = [
+          ...r.log.map(({ at, what, by }) => ({ at, what, by })),
+          { at: moment(new Date().toISOString()), what: 'withdrawn', by: a.user.id },
+        ]
+        await sql.query(
+          `update atelier_desk.submissions set stage='withdrawn',played=false,listed=null,rev=rev+1,
+             d=$2,log=$3,sha=null,body=null where id=$1`,
+          [r.id, JSON.stringify({ entry: { rooms, frames } }), JSON.stringify(log)],
+        )
+        if (r.stage === 'listed') await changed(sql)
+      })
+      return c.json({ id: c.req.param('id') })
+    }),
+  )
+
+  /* ---------- reviewing ---------- */
+  app.post(
+    '/api/next/submissions/:id{[0-9][a-z0-9-]*}/decision',
+    on(async (c) => {
+      const a = await writer(c)
+      if (!reviewer(a)) return missing()
+      const { rev, accept, reason } = await form(c, 8192)
+      check(typeof accept === 'boolean' && Number.isInteger(rev), 'INVALID_INPUT', 422, {
+        say: '要写明 rev 和 accept。',
+      })
+      const why = accept ? undefined : words(reason, 'reason', '退回的原因', LIMITS.reason)
+      const known = await site.known()
+      await tx(async (sql) => {
+        await lock(sql, 'decisions')
+        const r = await one(c, a, sql)
+        check(!a.ids.includes(r.owner), 'SELF_REVIEW', 403, { say: '自己交的不能自己审，要另一位审核员来。' })
+        check(r.rev === rev, 'CHANGED', 409, { say: stale })
+        check(r.stage === 'waiting' || (!accept && r.stage === 'listed'), 'CHANGED', 409, { say: stale })
+        const { entry } = r.d
+        // Read once more: another reviewer may just have let in the same keys.
+        const sent = await rows<Pick<Brief, 'id' | 'chapter' | 'after'>>(
+          `select id,chapter,entry->'after' as after from atelier_desk.listed
+           where chapter=$1 and kind='tas' and id<>$2`,
+          [r.chapter, r.id],
+          sql,
+        )
+        const entries = [...known.entries.filter((e) => !e.sender), ...sent]
+        const same = accept && entry.after && already(entry.after, r.chapter, { ...known, entries })
+        check(!same, 'ALREADY_HERE', 409, {
+          ids: same || [],
+          say: '同样的按键已经收过了，退回时写上是哪一处。',
+        })
+        const at = moment(new Date().toISOString())
+        const event = { at, what: accept ? 'listed' : 'returned', by: a.user.id, reason: why }
+        await sql.query(
+          `update atelier_desk.submissions set stage=$2,listed=$3,played=false,rev=rev+1,log=$4 where id=$1`,
+          [r.id, accept ? 'listed' : 'returned', accept ? at : null, JSON.stringify([...r.log, event])],
+        )
+        if (accept || r.stage === 'listed') await changed(sql)
+      })
+      return c.json({ id: c.req.param('id') })
+    }),
+  )
+  return on
+}

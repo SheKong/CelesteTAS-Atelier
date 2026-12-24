@@ -1,7 +1,18 @@
 // Which lines of the official files a changed .tas replaces, as blocks that stay inside one room.
-import { INP, READ, TIME, clock, flat, rooms, type Line, type Reads } from '../next/core.js'
+import {
+  LABEL,
+  TIME,
+  clock,
+  fingerprints,
+  flat,
+  readOf,
+  rooms,
+  type Fingerprint,
+  type Line,
+  type Reads,
+} from '../next/core.js'
 import { pad } from '../next/keys.js'
-import { check } from '../server/core.js'
+import { check } from './core.js'
 
 export type Block = {
   room: string
@@ -15,9 +26,9 @@ export type Block = {
 /** A chapter's official files: the main one by name, the others by the name `Read` uses. */
 export type Files = { name: string; lines: string[]; reads: Reads }
 
-const LABEL = /^\s*#\s*lvl_(.+?)\s*$/i
-const isInput = (s: string) => INP.test(s)
 const isLabel = (s: string) => LABEL.test(s)
+/** Keys, or a command. */
+const does = (s: string) => !/^\s*(?:$|#|\*{3})/.test(s) && !TIME.test(s)
 
 /** Longest-match-first comparison (Ratcliff and Obershelp), the way Python's difflib does it. */
 function changes(a: string[], b: string[]) {
@@ -67,7 +78,7 @@ export function diff(official: Files, ours: string[]): Block[] {
   const open = (list: string[], other: string[]) => {
     const kept = new Set(other.map(plain))
     return list.flatMap((l, n): Line[] =>
-      READ.test(l) && !kept.has(plain(l))
+      readOf(l) && !kept.has(plain(l))
         ? flat([l], official.reads, official.name)
         : [[l, official.name, n + 1]],
     )
@@ -86,8 +97,8 @@ export function diff(official: Files, ours: string[]): Block[] {
   const skip = (s: string) => !s.trim() || TIME.test(s)
   const out: Block[] = []
   for (let [a0, a1, b0, b1] of near) {
-    while (a1 > a0 && !isInput(a[a1 - 1]) && !isLabel(a[a1 - 1])) a1--
-    while (b1 > b0 && !isInput(b[b1 - 1]) && !isLabel(b[b1 - 1])) b1--
+    while (a1 > a0 && !does(a[a1 - 1]) && !isLabel(a[a1 - 1])) a1--
+    while (b1 > b0 && !does(b[b1 - 1]) && !isLabel(b[b1 - 1])) b1--
     // A block can run from one file into the next where a Read ends: cut it at the label there.
     const cuts = [a0]
     for (let i = a0 + 1; i < a1; i++) if (lines[i][1] !== lines[i - 1][1]) cuts.push(i)
@@ -127,9 +138,7 @@ export function diff(official: Files, ours: string[]): Block[] {
       for (const [x0, x1, y0, y1] of parts) {
         const old = a.slice(x0, x1)
         const put = b.slice(y0, y1)
-        if (!old.length) continue
-        const [, file, line] = lines[x0]
-        let shift = 0
+        let at = x0
         const same = (x?: string, y?: string) => x !== undefined && y !== undefined && x.trim() === y.trim()
         const tail = (list: string[]) => list[list.length - 1]
         while (old.length && put.length && skip(tail(old)) && skip(tail(put))) {
@@ -142,13 +151,13 @@ export function diff(official: Files, ours: string[]): Block[] {
           while (old.length && put.length && same(old[0], put[0])) {
             old.shift()
             put.shift()
-            shift++
+            at++
           }
         }
         head()
         while (old.length && !old[0].trim() && put.length) {
           old.shift()
-          shift++
+          at++
         }
         while (put.length && old.length && !put[0].trim()) put.shift()
         head()
@@ -157,12 +166,30 @@ export function diff(official: Files, ours: string[]): Block[] {
           put.pop()
         }
         while (old.length && !tail(old).trim()) old.pop()
-        if (![...old, ...put].some(isInput)) continue // only the timing line, or a label
+        if (![...old, ...put].some(does)) continue // only the timing line, a comment or a label
+        if (!old.length) {
+          // Lines that are only added: the one before them says where they go, or else the one after.
+          const beside = (i: number, from: number) =>
+            !isLabel(a[i] ?? '#lvl_x') && lines[i][1] === lines[from][1]
+          let k = at - 1
+          while (k >= 0 && !a[k].trim()) k--
+          if (beside(k, at - 1)) {
+            put.unshift(...a.slice(k, at))
+            old.push(...a.slice(k, at))
+            at = k
+          } else {
+            for (k = at; k < a.length && !a[k].trim();) k++
+            check(beside(k, at), 'NO_LINE_BESIDE_WHAT_IS_NEW')
+            put.push(...a.slice(at, k + 1))
+            old.push(...a.slice(at, k + 1))
+          }
+        }
+        const [, file, line] = lines[at]
         out.push({
           room: '',
           file,
-          from: line + shift,
-          to: line + shift + old.length - 1,
+          from: line,
+          to: line + old.length - 1,
           old: old.map((s) => s.trim()),
           new: put.map((s) => s.trim()),
         })
@@ -197,13 +224,53 @@ export function apply(official: Files, blocks: Block[]): Files {
     reads: Object.fromEntries(Object.entries(official.reads).map(([name, l]) => [name, put(name, l)])),
   }
 }
+/** How far into the chapter a line is played. */
+export const played = (f: Files) => {
+  const at = new Map<string, number>()
+  flat(f.lines, f.reads, f.name).forEach(([, file, line], i) => {
+    if (!at.has(file + line)) at.set(file + line, i)
+  })
+  return (file: string, line: number) => at.get(file + line) ?? 0
+}
+/** Where the changed rooms sit, and their keys before and after. */
+export const shape = (f: Files, blocks: Block[]) => {
+  const was = rooms(flat(f.lines, f.reads, f.name))
+  const done = apply(f, blocks)
+  const now = new Map(fingerprints(rooms(flat(done.lines, done.reads, done.name))))
+  const changed = was.filter((r) => now.get(r.id) !== r.h)
+  return {
+    rooms: [...new Set(changed.map((r) => r.id.split('#')[0]))],
+    before: changed.map((r): Fingerprint => [r.id, r.h]),
+    after: changed.map((r): Fingerprint => [r.id, now.get(r.id)!]),
+    places: Object.fromEntries(
+      changed.map((r) => [r.id, [r.file, r.line, r.raw.length] as [string, number, number]]),
+    ),
+  }
+}
+const inBlock = (b: Block, file: string, from: number, length: number) =>
+  b.file === file && from <= b.from && b.from <= from + length
+const shift = (blocks: Block[]) => blocks.reduce((n, b) => n + b.new.length - b.old.length, 0)
+/** On which line of each changed room the change starts, in a file that has `all` of these blocks. */
+export const startsOf = (
+  places: Record<string, [file: string, line: number, length: number]>,
+  own: Block[],
+  all: Block[],
+) =>
+  Object.fromEntries(
+    Object.entries(places).map(([room, [file, line, length]]) => {
+      const inside = all.filter((b) => inBlock(b, file, line, length))
+      const first = own.filter((b) => inBlock(b, file, line, length)).sort((a, b) => a.from - b.from)[0]
+      return [room, first ? first.from - line + shift(inside.filter((b) => b.from < first.from)) : 0]
+    }),
+  )
+
 /** The same as one file a player can run: a Read is opened only when a block falls inside it. */
 export function whole(official: Files, blocks: Block[], before: number, after: number) {
   const done = apply(official, blocks)
   const inside = new Set(blocks.map((b) => b.file).filter((f) => f !== official.name))
   const out = done.lines.flatMap((l) => {
-    const m = READ.exec(l)
-    return m && inside.has(m[1] + '.tas') ? flat([l], done.reads, done.name).map((x) => x[0]) : [l]
+    const m = readOf(l)
+    return m && inside.has(m[0] + '.tas') ? flat([l], done.reads, done.name).map((x) => x[0]) : [l]
   })
   let timed = 0
   const text = out.map((l) => {

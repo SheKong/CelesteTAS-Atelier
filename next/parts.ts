@@ -1,0 +1,113 @@
+// What every page is put together from: safe text, times by the reader's clock, names and marks of the
+// places, and the list of everything on the site.
+import type { ChapterView, Head, Index, Standing, Status } from './api.js'
+import { here as local, zone } from './time.js'
+
+export const REPOSITORY = 'https://github.com/VampireFlower/CelesteTAS'
+export const CHAPTERS = '1A 1B 1C 2A 2B 2C 3A 3B 3C 4A 4B 4C 5A 5B 5C 6A 6B 6C 7A 7B 7C 8A 8B 8C 9'.split(' ')
+export const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!
+const ENTITIES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+}
+export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ENTITIES[c])
+export const ext = (url: string, text: string) =>
+  `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>`
+/** Files, routes and lists live on this site, whatever address the server thinks it has. */
+export const here = (url: string) => new URL(url).pathname
+
+export let INDEX: Index
+export const setIndex = (index: Index) => {
+  INDEX = index
+}
+export const all = () => INDEX.entries
+export const of = (chapter: string) => all().filter((e) => e.chapter === chapter)
+export const byId = (id: string) => all().find((e) => e.id === id)
+/** Added to addresses, so that an answer can be kept until something on the site changes. */
+export const rev = () => '?rev=' + INDEX.rev
+
+/* ---------- times, by the clock of this computer ---------- */
+const timed = (at: string, text: string) =>
+  `<time datetime="${at}" title="${local(at).join(' ')}，UTC ${at.slice(0, 19).replace('T', ' ')}">${text}</time>`
+/** Without the year while it is this one. */
+const recent = (day: string) => (day.startsWith(new Date().getFullYear() + '-') ? day.slice(5) : day)
+export const day = (at: string) => timed(at, recent(local(at)[0]))
+export const date = (at: string) => timed(at, local(at)[0])
+export const stamp = (at: string) =>
+  timed(at, `<span>${recent(local(at)[0])}</span> <span>${local(at)[1]}</span>`)
+export const moment = (at: string) => timed(at, local(at).join(' '))
+export const zoned = () => `时间按你这边的时区显示：${zone()}`
+
+/* ---------- small parts ---------- */
+const STATUS: Record<Status, string> = { verified: '实机验过', unverified: '做成，待实机', lead: '线索' }
+const MARK = { already_has_it: '官方已有', base_changed: '底稿变了' }
+export type State = 'fast' | 'lead' | 'none'
+const STATE: Record<ChapterView['state'], State> = {
+  faster_than_official: 'fast',
+  leads_only: 'lead',
+  nothing_yet: 'none',
+}
+export const SAY: Record<State, string> = { fast: '收录版比官方版快', lead: '只有线索', none: '暂无线索' }
+export const state = (chapter: string) => STATE[INDEX.chapters[chapter].state]
+export const room = (r: string) => `<span class="r">${esc(r)}</span>`
+export const roomList = (r: string[]) => r.map(room).join('、')
+export const few = (r: string[], n = 6) =>
+  roomList(r.slice(0, n)) + (r.length > n ? ` 等 ${r.length} 间` : '')
+export const partOf = (e: Head) => (e.part ? `<em>${esc(e.part)}</em>` : '')
+export const name = (e: Head) => `${e.chapter} ${e.rooms.join('、')}${e.part ? ' ' + e.part : ''}`
+export const link = (id: string) => {
+  const e = byId(id)
+  return e ? `<a href="#${e.id}">${esc(name(e))}</a>` : esc(id)
+}
+/** Sentences come with and without a full stop. */
+export const how = (e: Head) => esc(e.how.replace(/。$/, ''))
+/** A time and who it was, when that is known. */
+export const when = (time: string, by: string) => time + (by ? `，${signed(by)}` : '')
+/** Keeps the name of a model on one line. */
+export const signed = (s: string) =>
+  esc(s).replace(/ with ([^、]+)/g, (_, m) => ' with ' + m.replace(/ /g, '&nbsp;'))
+export const status = (s: Status) => `<span class="st ${s}">${STATUS[s]}</span>`
+export const marked = (o: Standing) =>
+  o.state === 'unchanged'
+    ? ''
+    : `<span class="mk ${o.state === 'already_has_it' ? 'has' : ''}">${MARK[o.state]}</span>`
+export function saves(e: Head) {
+  if (e.status === 'lead')
+    return `<span class="fr lead">${e.frames ? `<small>可能省</small> ${e.frames}f` : ''}</span>`
+  const kind = e.official.state === 'already_has_it' ? ' out' : e.status === 'verified' ? '' : ' wait'
+  return `<span class="fr${kind}">-${e.frames}f</span>`
+}
+/** Told apart by shape as well as by colour. */
+export const CHECK = {
+  pass: ['yes', '对', '从头跑到尾，计时对得上', 'm5.6 10.4 3 3 5.9-6.5'],
+  fail: ['no', '错', '跑过，没对上', 'm6.8 6.8 6.4 6.4m0-6.4-6.4 6.4'],
+  unknown: [
+    'not',
+    '问号',
+    '还没跑，或者判不了',
+    'M7.5 7.8a2.55 2.55 0 1 1 3.8 2.3c-.9.5-1.3.9-1.3 1.8m0 2.7v.01',
+  ],
+}
+export const checked = (k: keyof typeof CHECK) => {
+  const [kind, word, means, shape] = CHECK[k]
+  return `<span class="ck ${kind}" role="img" aria-label="${word}：${means}" title="${means}"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10"/><path d="${shape}"/></svg></span>`
+}
+/** The colour of an entry: what makes a chapter gold is gold, and so on. */
+export const tone = (e: Head) =>
+  e.official.state === 'already_has_it' ? 'out' : e.status === 'verified' ? 'fast' : 'lead'
+export const slug = (r: string) => r.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+
+/** `head` stands in the sky, `html` in the snow below. */
+export type Html = { title: string; head: string; html: string; nav?: string; after?: () => void }
+export const paint = (head: string, html: string) =>
+  `<div class="hero"><div class="in">${head}</div></div><div class="page">${html}</div>`
+export const empty = (title: string, text: string) =>
+  `<div class="empty"><h2>${title}</h2><p>${text}</p></div>`
+/** Says beside a button what came of it. */
+export const did = (text: string) => {
+  const e = document.querySelector('#did')
+  if (e) e.textContent = text
+}

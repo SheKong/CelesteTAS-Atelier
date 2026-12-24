@@ -1,0 +1,421 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
+import type { Page } from '../next/api.js'
+import { split, times } from '../next/core.js'
+import type { Form, SentPage } from '../next/desk.js'
+import { seed, users } from '../scripts/fixtures.js'
+import { local } from '../scripts/local.js'
+import { Refused, build } from '../scripts/next-build.js'
+import { NOT_YET, desk, failed, played, spot, turn, waiting } from '../scripts/next-desk.js'
+import { accountSql, keep, putBack } from '../scripts/next-online.js'
+import { load, plan, write } from '../scripts/next-sync.js'
+import { hash } from '../server/core.js'
+import { makeApp } from '../server/http.js'
+import { CHAPTERS } from '../server/next-official.js'
+import { DB, pool } from '../server/store.js'
+import { EXTRA, at as day, change, folder, world, type Mine } from './next-world.js'
+
+const eq: (a: unknown, b: unknown, why?: string) => void = assert.deepEqual
+const migration = (file: string) => readFileSync(new URL('../migrations/' + file, import.meta.url), 'utf8')
+const empty = () => mkdtempSync(join(tmpdir(), 'atelier-desk-'))
+const refused = (work: Promise<unknown>, what: RegExp) =>
+  assert.rejects(work, (e) => e instanceof Refused && what.test(e.message))
+
+const repo = world()
+/** The official file of a chapter, with the first line of a room some frames shorter. */
+function faster(chapter: string, room: string, by: number) {
+  const text = repo.at(repo.head, chapter + '.tas')!
+  const lines = split(text)
+  const line = lines[lines.indexOf('#lvl_' + room) + 1].trim()
+  return change(text, [[line, [line.replace(/^\d+/, (n) => String(+n - by))]]], by)
+}
+
+test('a file goes into the folder of its number, whatever the database calls the two', () => {
+  eq(spot('2b-r-02-u1', '2B_r-02_1f.tas'), '2b-r-02-u1/2B_r-02_1f.tas')
+  for (const id of ['..', '../x', '/etc', 'C:\\x', 'con', '2b-r-02/..', '2b-r-02\n', '2B-R-02', '2b.', ''])
+    assert.throws(() => spot(id, 'x.tas'), Refused, id)
+  const names = {
+    '../../x.tas': '_x.tas',
+    '..': '_.tas',
+    '/etc/passwd': '_etc_passwd.tas',
+    'C:\\Windows\\x.tas': 'C_Windows_x.tas',
+    'x.tas:hidden': 'x_tas_hidden.tas',
+    'x.tas\0.exe': 'x_tas_exe.tas',
+    'x. ': 'x_.tas',
+    '.tas': '_.tas',
+    '': '_.tas',
+    'con.tas': '_con.tas',
+    NUL: '_NUL.tas',
+    'COM1.tas': '_COM1.tas',
+    'com¹.tas': 'com_.tas',
+    'lpt9.x.tas': 'lpt9_x.tas',
+  }
+  for (const [name, safe] of Object.entries(names)) eq(spot('2b-r-02-u1', name), '2b-r-02-u1/' + safe, name)
+  eq(spot('2b-r-02-u1', 'x'.repeat(9999)).length, 95)
+})
+
+test('what visitors sent in: the commands, their account and the backup', async (t) => {
+  const env = await local(55721)
+  // A database like the hosted one, where postgres is not a superuser.
+  await env.pg.createDatabase('hosted')
+  const url = (user: string, password: string) =>
+    env.url.replace(/\/\/.*@/, `//${user}:${password}@`).replace(/postgres$/, 'hosted')
+  const host = pool(url('host', 'host'))
+  const mine = pool(url('atelier_sync', 'secret'))
+  t.after(async () => {
+    await Promise.all([mine.end(), host.end()])
+    await env.stop()
+  })
+  const root = pool(env.url.replace(/postgres$/, 'hosted'))
+  await root.query(`create role host with login createrole bypassrls password 'host';
+    grant create on database hosted to host`)
+  await root.end()
+  // Here the tables come first and the account later. At the end it is the other way round.
+  for (const file of ['001.sql', '002-next.sql', '003-desk.sql']) await host.query(migration(file))
+  await new DB(host).tx(true, seed)
+  await host.query(accountSql('secret'))
+  const seen = (await host.query(accountSql('secret'))) as unknown as { rows: unknown[] }[]
+  eq(seen.at(-1)!.rows, [{ old_tables: '16', can_write_old: '0', new_tables: '9' }], 'run twice')
+
+  /* ---------- looking at the tables ---------- */
+  const rev = async () => (await host.query('select rev from atelier_next.state')).rows[0].rev as number
+  const row = async (id: string) =>
+    (await host.query('select * from atelier_desk.submissions where id=$1', [id])).rows[0]
+  /** Both tables, and where each row is kept: writing the same thing once more would show. */
+  const kept = () =>
+    Promise.all(
+      ['state', 'submissions'].map(async (table) => {
+        const columns = 'xmin::text,ctid::text,row_to_json(t)::text as row'
+        return (await host.query(`select ${columns} from atelier_desk.${table} t order by 3`)).rows
+      }),
+    )
+  /** For what must not change anything. */
+  const quiet = async (work: () => Promise<unknown>) => {
+    const before = [await kept(), await rev()]
+    await work()
+    eq([await kept(), await rev()], before)
+  }
+  /** The command line itself, as that account. */
+  const run = (...args: string[]) => {
+    const { stdout, stderr, status } = spawnSync(
+      process.execPath,
+      ['--import', 'tsx', 'scripts/next.ts', ...args],
+      { encoding: 'utf8', env: { ...process.env, DATABASE_URL: url('atelier_sync', 'secret') } },
+    )
+    return { said: stdout.trim().split('\n'), error: stderr.trim(), status }
+  }
+
+  /* ---------- a sync with --remove, by that account ---------- */
+  const seeds = await repo.record()
+  const sync = async (mines: Mine[]) => {
+    const dir = empty()
+    await folder(dir, repo, mines, ['-1f [r-01]: 早 1 帧起跳'])
+    const have = await load(mine)
+    const official = Object.fromEntries(
+      CHAPTERS.map((id) => [id, have.official.get(id) ?? seeds.chapters[id]]),
+    )
+    const known = { entries: [...have.entries.values()], tracks: have.tracks }
+    const texts = Object.fromEntries(['4c-r-01', '4c-r-02'].map((id) => [id, { how: '早 1 帧起跳' }]))
+    const rows = await build(dir, { ...EXTRA, texts }, official, known, repo.textAt)
+    const p = plan(
+      rows,
+      have,
+      CHAPTERS.filter((id) => !have.official.has(id)),
+    )
+    await write(mine, p, rows, have, seeds, true)
+    return [p.entries.add, p.entries.gone]
+  }
+  const ours = (room: string): Mine[] => [
+    { chapter: '4C', text: faster('4C', room, 1), changes: [{ room, frames: 1 }] },
+  ]
+  eq(await sync(ours('r-01')), [['4c-r-01'], []])
+
+  /* ---------- the site, and what people do there ---------- */
+  const origin = 'http://localhost:5175'
+  const app = makeApp(new DB(host), origin, users, repo.fetch)
+  const cookies = new Map<string, string>()
+  const ask = async <T>(who: string, path: string, body?: object) => {
+    const res = await app.request(path[0] === '/' ? path : '/api/next/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { origin, 'content-type': 'application/json', cookie: cookies.get(who) ?? '' },
+      body: body && JSON.stringify(body),
+    })
+    const answer = (await res.json()) as T
+    if (path[0] === '/') cookies.set(who, res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ')) // prettier-ignore
+    return { status: res.status, answer }
+  }
+  const send = async (form: Omit<Form, 'by'> & Record<string, unknown>) => {
+    const { status, answer } = await ask<{ id: string }>('Lin', 'submissions', { by: 'Player C', ...form })
+    eq(status, 201, JSON.stringify(answer))
+    return answer.id
+  }
+  const file = (chapter: string, room: string, by: number) =>
+    send({ kind: 'tas', text: faster(chapter, room, by), how: `早 ${by} 帧起跳` })
+  const decide = async (id: string, accept: boolean) => {
+    const decision = { rev: (await row(id)).rev, accept, reason: '不够清楚' }
+    eq((await ask('Admin', `submissions/${id}/decision`, decision)).status, 200)
+    return id
+  }
+  for (const id of ['Lin', 'Admin']) eq((await ask(id, '/api/auth/local', { id })).status, 200)
+
+  await t.test('the main switch', async () => {
+    const nothing = ['待审 0，退回 0，撤回 0', '在列表里 0：待实机 0，实机验过 0，线索 0']
+    await quiet(async () => {
+      eq(await desk(mine), ['总开关：off，关着，网站和没有交稿的时候一样', ...nothing])
+      eq(await turn(mine, 'open', false), ['总开关：off -> open，开着，能登录，能交', NOT_YET])
+      eq(await turn(mine, 'off', true), ['总开关本来就是 off，不用拨。'])
+    })
+    const before = await rev()
+    eq(run('desk', 'paused', '--online', '--write').said, [
+      '库：线上库（127.0.0.1）',
+      '总开关：off -> paused，暂停，能登录能看，不收新的',
+      '拨好了。',
+    ])
+    const { said, error, status } = run('desk', 'toString', '--online', '--write')
+    eq([said, error, status], [[''], '没有写：总开关只有三档：off、paused、open', 1])
+    eq((await turn(mine, 'open', true)).at(-1), '拨好了。')
+    eq([(await desk(mine))[0], await rev()], ['总开关：open，开着，能登录，能交', before + 2])
+  })
+
+  const two = await decide(await file('5C', 'r-01', 2), true)
+  // Only 5A reads another file, and the one made up here is too short to be told apart without it.
+  const reads = `d=jsonb_set(d,'{entry,download,needs}','["5S.tas"]')`
+  const more = `agent='a_1',listed=listed-interval '1 minute',${reads}`
+  await host.query(`update atelier_desk.submissions set ${more} where id=$1`, [two])
+  const one = await decide(await file('2B', 'r-01', 1), true)
+  const lead = await decide(await send({ kind: 'lead', chapter: '3A', rooms: ['r-02'], how: '再高一点就够到了' }), true) // prettier-ignore
+  const unread = await file('2B', 'r-02', 3)
+  const back = await decide(await file('2B', 'r-03', 1), false)
+  const gone = await file('3B', 'r-01', 1)
+  eq((await ask('Lin', `submissions/${gone}/withdraw`, { rev: 1 })).status, 200)
+
+  await t.test('files for the real game', async () => {
+    eq(run('desk', '--online').said.slice(2), [
+      '待审 1，退回 1，撤回 1',
+      '在列表里 3：待实机 2，实机验过 0，线索 1',
+    ])
+    const dir = join(empty(), 'to', 'run')
+    await quiet(async () => {
+      eq(await waiting(mine, dir), [
+        `导出了 2 份，在 ${dir}`,
+        `  ${two}：5C r-01，-2f，Lin 交的，SHA-256 ${hash(faster('5C', 'r-01', 2)).slice(0, 12)}`,
+        `  ${one}：2B r-01，-1f，Lin 交的，SHA-256 ${hash(faster('2B', 'r-01', 1)).slice(0, 12)}`,
+      ])
+    })
+    eq(readdirSync(dir).sort(), [one, two, '清单.json', '清单.txt'])
+    eq([readdirSync(join(dir, one)), readdirSync(join(dir, two))], [['2B_r-01_1f.tas'], ['5C_r-01_2f.tas']])
+    const text = faster('5C', 'r-01', 2)
+    const list = JSON.parse(readFileSync(join(dir, '清单.json'), 'utf8'))
+    const { time, frames } = times(split(text))['章节计时']!
+    eq(list[0], {
+      编号: two,
+      章: '5C',
+      房间: ['r-01'],
+      省几帧: 2,
+      文件: `${two}/5C_r-01_2f.tas`,
+      'SHA-256': hash(text),
+      计时: { 种类: '章节计时', 时间: time, 帧: frames },
+      改自: { 文件: '5C.tas', 提交: repo.commits[0].sha, 日期: day(1), 帧: frames + 2 },
+      附属文件: ['5S.tas'],
+      说明: '早 2 帧起跳',
+      归属: ['Player C'],
+      交的人: 'Lin',
+    })
+    eq(readFileSync(join(dir, list[0].文件), 'utf8'), text)
+    eq(hash(readFileSync(join(dir, list[1].文件))), list[1]['SHA-256'])
+    const page = readFileSync(join(dir, '清单.txt'), 'utf8')
+    assert.ok(
+      page.includes(`\n1. 5C r-01，-2f\n   编号：${two}\n   文件：${two}/5C_r-01_2f.tas\n   计时：${time}`),
+    )
+    assert.match(
+      page,
+      /\n   要放在一起：官方那次提交里的 5S\.tas\n   说明：早 2 帧起跳\n   归属：Player C\n   交的人：Lin\n/,
+    )
+
+    await refused(waiting(mine, dir), /里已经有东西了/)
+    await refused(waiting(mine, join(dir, '清单.txt')), /里已经有东西了/)
+    eq(run('waiting', join(dir, 'a'), 'b', '--online').status, 1, 'a path with a space and no quotes')
+    eq(readdirSync(dir).length, 4)
+  })
+  await t.test('files that are not what they should be', async () => {
+    const [dir, { d, body }] = [join(empty(), 'x'), await row(one)]
+    const set = (d: object, body: Buffer | null) =>
+      host.query('update atelier_desk.submissions set d=$2,body=$3 where id=$1', [one, d, body])
+    for (const bad of [gzipSync('1,R\n'), Buffer.from('no gzip'), null]) {
+      await set(d, bad)
+      await refused(waiting(mine, dir), new RegExp(`^${one}：库里的文件和它的 SHA-256 对不上`))
+    }
+    eq(existsSync(dir), false, 'the others are not copied either')
+    // Nothing the database says leads out of the folder, or looks like another line of the list.
+    const download = { ...d.entry.download, name: '..\\../../two.tas' }
+    await set({ ...d, entry: { ...d.entry, how: '一\n   交的人：\u202eX\u001b[2J', download } }, body)
+    eq((await waiting(mine, dir))[0], `导出了 2 份，在 ${dir}`)
+    eq([readdirSync(join(dir, one)), readdirSync(join(dir, '..'))], [['_two.tas'], ['x']])
+    assert.ok(readFileSync(join(dir, '清单.txt'), 'utf8').includes('\n   说明：一 交的人： X [2J\n'))
+    await set(d, body)
+  })
+
+  await t.test('played: all of them, or none', async () => {
+    const wrong = {
+      '2b-r-02-nope': '交来的里没有 2b-r-02-nope',
+      [lead]: `${lead} 是线索，没有文件`,
+      [unread]: `${unread} 还没审，不在列表里`,
+      [back]: `${back} 退回了，不在列表里`,
+      [gone]: `${gone} 撤回了，不在列表里`,
+    }
+    await quiet(async () => {
+      const all = new RegExp('^' + Object.values(wrong).join('；') + '$')
+      await refused(played(mine, [one, ...Object.keys(wrong)], true), all)
+      const [head, line, end, ...more] = await played(mine, [one], false)
+      eq([head, line.split('，SHA')[0], end, more], ['标成实机验过：', `  ${one}：2B r-01，-1f，Lin 交的`, NOT_YET, []]) // prettier-ignore
+    })
+    eq((await ask<Page>('Kai', one + '.json')).answer.status, 'unverified')
+    const [was, before] = [await row(one), await rev()]
+    const { said, status } = run('played', one, two, one, '--online', '--write')
+    eq([said.length, said.at(-1), status], [5, '标好了。', 0])
+    const is = await row(one)
+    const { at, ...event } = is.log.at(-1)
+    assert.match(at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)
+    assert.ok(Math.abs(Date.now() - Date.parse(at)) < 60e3)
+    eq(event, { what: 'played' })
+    eq(is, { ...was, played: true, rev: was.rev + 1, log: [...was.log, is.log.at(-1)] })
+    eq([(await row(two)).played, await rev()], [true, before + 1])
+    await quiet(() => refused(played(mine, [one], true), new RegExp(`^${one} 已经标过了$`)))
+    eq(await waiting(mine, join(empty(), 'x')), ['没有待实机的文件。'])
+    eq((await desk(mine))[2], '在列表里 3：待实机 0，实机验过 2，线索 1')
+    eq((await ask<Page>('Kai', one + '.json')).answer.status, 'verified', 'the site says so at once')
+  })
+
+  await t.test('played, while its owner takes it back', async () => {
+    const id = await decide(await file('1B', 'r-01', 1), true)
+    const [sql, before] = [await host.connect(), await rev()]
+    await sql.query('begin')
+    await sql.query("update atelier_desk.submissions set stage='withdrawn',listed=null where id=$1", [id])
+    const work = refused(played(mine, [id], true), new RegExp(`^${id} 撤回了，不在列表里$`))
+    // Until it waits for that row. An account sees only of itself what it waits for.
+    const waits = "select count(*)::int as n from pg_stat_activity where wait_event_type='Lock'"
+    for (let n = 0; n < 200 && !(await mine.query(waits)).rows[0].n; n++)
+      await new Promise((done) => setTimeout(done, 20))
+    await sql.query('commit')
+    sql.release()
+    await work
+    eq([(await row(id)).played, await rev()], [false, before])
+  })
+
+  await t.test('failed: off the list and back, with the reason', async () => {
+    const why = '第 3 间房\n对不上'
+    await quiet(async () => {
+      await refused(failed(mine, one, '  不行  ', true), /原因要 4 到 500 个字，这里是 2 个/)
+      await refused(failed(mine, one, '长'.repeat(501), true), /这里是 501 个/)
+      for (const id of [lead, unread, back, gone, '2b-r-02-nope'])
+        await refused(failed(mine, id, why, true), new RegExp(id))
+      eq((await failed(mine, one, why, false)).slice(2), ['  原因：第 3 间房 对不上', NOT_YET])
+      eq(run('failed', one, '没有', '引号', '--online', '--write').status, 1)
+    })
+    // One that was played before, and one that never was.
+    for (const id of [one, await decide(unread, true)]) {
+      const [was, before] = [await row(id), await rev()]
+      eq(run('failed', id, why, '--online', '--write').said.at(-1), '退回了。')
+      const is = await row(id)
+      const { at, ...event } = is.log.at(-1)
+      eq(event, { what: 'failed', reason: '第 3 间房 对不上' })
+      const now = { stage: 'returned', played: false, listed: null, rev: was.rev + 1 }
+      eq(is, { ...was, ...now, log: [...was.log, is.log.at(-1)] })
+      eq(await rev(), before + 1)
+      eq((await ask('Kai', id + '.json')).status, 404)
+      const { answer } = await ask<SentPage>('Lin', `submissions/${id}.json`)
+      eq([answer.stage, answer.reason, answer.can.edit], ['returned', '第 3 间房 对不上', true])
+    }
+  })
+
+  await t.test('the account can do no more than that', async () => {
+    const no = (q: string) => assert.rejects(mine.query(q), /permission denied|must be owner/, q)
+    await quiet(async () => {
+      await no(`insert into atelier_desk.submissions(id,owner,kind,chapter,d)
+        values ('2b-r-02-mine','Lin','lead','2B','{}')`)
+      await no("insert into atelier_desk.state(mode) values ('open')")
+      for (const table of ['state', 'submissions'])
+        for (const verb of ['delete from', 'truncate', 'drop table'])
+          await no(`${verb} atelier_desk.${table}`)
+      const open = ['stage', 'played', 'rev', 'listed', 'log']
+      const { fields } = await mine.query('select * from atelier_desk.submissions limit 0')
+      for (const { name } of fields.filter((f) => !open.includes(f.name)))
+        await no(`update atelier_desk.submissions set ${name}=${name}`)
+      await no('update atelier_desk.state set singleton=true')
+      await no('create table atelier_desk.more(id text)')
+      await no('alter table atelier_desk.submissions disable row level security')
+    })
+  })
+
+  await t.test('a sync never touches it, not even with --remove', async () => {
+    const before = await kept()
+    eq(await sync(ours('r-02')), [['4c-r-02'], ['4c-r-01']])
+    eq(await sync([]), [[], ['4c-r-02']])
+    eq(await kept(), before)
+  })
+
+  await t.test('a backup has it too, and puts back only what it is asked for', async () => {
+    const rows = async () => (await kept()).map((table) => table.map((r) => r.row))
+    const syncs = async () =>
+      (await host.query('select count(*)::int as n from atelier_next.syncs')).rows[0].n
+    const said: string[] = []
+    const was = await rows()
+    const dir = await keep(mine, empty(), (s) => said.push(s), 55722)
+    eq(said.filter((s) => s.includes('✗')), []) // prettier-ignore
+    eq(said.slice(said.indexOf('新表：') + 10, -3), [
+      '  ✓ 总开关：线上 1，备份 1，恢复后 1',
+      '  ✓ 交来的东西：线上 7，备份 7，恢复后 7',
+    ])
+    eq(readdirSync(join(dir, 'desk')).sort(), ['state.jsonl.gz', 'submissions.jsonl.gz'])
+
+    // Life goes on: something new, something withdrawn, the switch, and a sync.
+    await file('2B', 'r-02', 4)
+    await ask('Lin', `submissions/${two}/withdraw`, { rev: (await row(two)).rev })
+    await turn(mine, 'paused', true)
+    await mine.query("insert into atelier_next.syncs(d) values ('{}')")
+    const [later, n] = [await kept(), await syncs()]
+    await putBack(mine, dir)
+    eq([await kept(), await syncs()], [later, n - 1], 'the new tables, and nothing of this')
+
+    await quiet(() => assert.rejects(putBack(mine, dir, 'desk'), /permission denied/))
+    const { said: nothing, error, status } = run('restore', dir, '--desk', '--online', '--write')
+    assert.match(error, /^没有写：--desk 只能用在这台电脑上的库/)
+    eq([nothing, status, await kept()], [[''], 1, later])
+    await mine.query("insert into atelier_next.syncs(d) values ('{}')")
+    const before = await rev()
+    eq(await putBack(host, dir, 'desk'), ['  总开关：1', '  交来的东西：7'])
+    eq([await rows(), await rev(), await syncs()], [was, before + 1, n])
+  })
+
+  await t.test('a database that has none of this yet, and gets it after the account', async () => {
+    await host.query('drop schema atelier_desk cascade')
+    const none = /^库里还没有交稿的表。先跑 migrations\/003-desk\.sql$/
+    const dir = join(empty(), 'x')
+    await refused(desk(mine), none)
+    await refused(turn(mine, 'open', true), none)
+    await refused(waiting(mine, dir), none)
+    await refused(played(mine, [one], true), none)
+    await refused(failed(mine, one, '对不上时间', true), none)
+    const { said, error, status } = run('desk', '--online')
+    eq([said.length, error.split('\n').length, status], [1, 1, 1])
+    assert.match(error, /^没有写：库里还没有交稿的表/)
+
+    const told: string[] = []
+    const old = await keep(mine, empty(), (s) => told.push(s), 55723)
+    eq([told.filter((s) => s.includes('✗')), existsSync(join(old, 'desk'))], [[], false])
+    assert.ok(told.includes('  线上还没有交稿的表，跳过。'))
+    assert.match(run('restore', old, '--desk').error, /这份备份里没有交来的东西/)
+
+    await host.query(migration('003-desk.sql'))
+    eq((await turn(mine, 'open', true)).at(-1), '拨好了。')
+    const again = await decide(await file('2B', 'r-01', 1), true)
+    eq((await waiting(mine, dir))[0], `导出了 1 份，在 ${dir}`)
+    eq((await played(mine, [again], true)).at(-1), '标好了。')
+    eq((await failed(mine, again, '对不上时间', true)).at(-1), '退回了。')
+  })
+})

@@ -29,6 +29,8 @@ export type Head = {
   status: Status
   how: string
   by: string[]
+  /** The account that sent it in, when it came from a visitor and not from the list of our own. */
+  sender?: string
   /** When it was put on this site. */
   uploaded: Time
   /** true: works without any other change. null: never tried on its own. Missing for a lead. */
@@ -84,6 +86,8 @@ export type Page = Head & {
   /** The numbered flag it is near, in the rooms of the summit that have several. */
   flag?: string
   compare: RoomWays[]
+  /** A recording, where the sender gave one. Always http or https. */
+  video?: string
   /** For a lead. */
   tried?: string[]
   sure?: string
@@ -138,6 +142,8 @@ export type Index = {
   official_checked: Time
   official_commit: string
   maybe_outdated: boolean
+  /** Visitors can send things in. `paused`: not just now. */
+  desk?: 'open' | 'paused'
   chapters: Record<string, ChapterView>
   count: number
   entries: Head[]
@@ -172,6 +178,8 @@ export type Batch = {
   at: Time
   /** Who uploaded it. Each entry says who found it. */
   by: string
+  /** One entry that a visitor sent in, on the day it was let in. */
+  sent?: true
   add: Spot[]
   /** Played with other keys. `was`: the frames it saved before. */
   change: (Spot & { was: number })[]

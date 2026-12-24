@@ -39,16 +39,20 @@ export function sample(b: Row, start = 3) {
     source: 'claim',
   }
 }
-export function seed(db: Store) {
-  if (db.data.accounts.size) return
-  const time = (n: number) => new Date(Date.now() - n * 3600000).toISOString()
-  for (const id of users)
+/** The accounts to try. A database that came out of a backup does not have them yet. */
+export function people(db: Store) {
+  for (const id of users.filter((id) => !db.find('accounts', id)))
     db.put('accounts', {
       id,
       name: id,
       role: id.startsWith('Admin') ? 'admin' : id === 'Reviewer' ? 'moderator' : 'contributor',
       admitted: id !== 'Sol',
     })
+}
+export function seed(db: Store) {
+  if (db.data.accounts.size) return
+  const time = (n: number) => new Date(Date.now() - n * 3600000).toISOString()
+  people(db)
   const ai = db.put('agents', { name: 'Alpine', owner: 'Noel', type: 'ai', scopes: ['review:write'] })
   const actor = (name: string) => ({ user: db.get('accounts', name) })
   const meta = {

@@ -25,6 +25,8 @@ export type Brief = {
   status: Status
   how: string
   by: string[]
+  /** The account that sent it in, for one that is not from our own list. */
+  sender?: string
   base: Base
   /** The rooms it changes: their keys on the official version, and ours. */
   before: Fingerprint[]
@@ -56,6 +58,19 @@ export type Detail = {
   sure?: string
 }
 export type Entry = Brief & Detail
+/** An entry that a visitor sent in, the way ours are stored. */
+export function visitor<E extends Brief & Partial<Detail>>(r: {
+  id: string
+  sender: string
+  played: boolean
+  entry: E
+}): E {
+  const { download, status } = r.entry
+  const played = r.played
+    ? { status: 'verified', ...(download && { download: { ...download, replayed: 'game' } }) }
+    : { status }
+  return { ...r.entry, id: r.id, sender: r.sender, ...played }
+}
 export type Ours = Timing & {
   name: string
   sha: string
