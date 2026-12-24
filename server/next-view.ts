@@ -1,7 +1,16 @@
 // Turns stored rows into what the pages and the JSON show. Marks, line numbers and "the fastest
 // version" are worked out here on every request, against the official version of the moment.
-import { chapterState, fastest, gameCheck, mark, roomOf, type GameCheck, type Version } from '../next/core.js'
-import type { ChapterView, Head, OurFile, Page, RoomWays, Standing, Way } from '../next/api.js'
+import {
+  chapterState,
+  clock,
+  fastest,
+  gameCheck,
+  mark,
+  roomOf,
+  type GameCheck,
+  type Version,
+} from '../next/core.js'
+import type { Batch, ChapterView, Head, OurFile, Page, RoomWays, Standing, Way } from '../next/api.js'
 import {
   REPOSITORY,
   moment,
@@ -92,6 +101,28 @@ export function chapterView(
     waiting: f.waiting.map(file),
     overtaken: f.beaten.map(file),
   }
+}
+
+/** Every batch that came in, with each change under the name of whoever sent it in. When something of a visitor
+ *  goes into our file of a chapter, it is the visitor who made that faster: the time is told in the batch it came
+ *  with, and the sync that put it there names only what it brought besides. Theirs counts first. */
+export function credited(syncs: Batch[], sent: Batch[]): Batch[] {
+  const theirs = new Map(sent.map((b) => [b.add[0].id, { ...b }]))
+  const ours = syncs.map((b): Batch => {
+    const files = b.files.flatMap(({ chapter, was, now }) => {
+      let at = was
+      for (const e of b.add) {
+        const own = e.chapter === chapter && theirs.get(e.id)
+        if (!own) continue
+        const frames = at.frames - e.frames
+        own.files = [{ chapter, was: at, now: (at = { time: clock(frames), frames }) }]
+      }
+      return at.frames === now.frames ? [] : [{ chapter, was: at, now }]
+    })
+    return { ...b, files, add: b.add.filter((e) => !theirs.has(e.id)) }
+  })
+  const left = ours.filter((b) => [b.add, b.change, b.gone, b.files].some((list) => list.length))
+  return [...left, ...theirs.values()].sort((a, b) => b.at.localeCompare(a.at))
 }
 
 /** What the official file did to the rooms of an entry since the entry was made. */

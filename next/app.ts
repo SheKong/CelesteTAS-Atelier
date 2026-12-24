@@ -354,8 +354,8 @@ function batch(b: Batch) {
       : ''
   })
   const total = b.files.reduce((n, f) => n + f.was.frames - f.now.frames, 0)
-  // One a visitor sent in changes no time of ours, so there is nothing to add up.
-  const sum = b.sent ? '' : `<p class="sum">总 ${saves(total)}</p>`
+  // One a visitor sent in changes no time before it goes into our file, so there is nothing to add up.
+  const sum = b.sent && !b.files.length ? '' : `<p class="sum">总 ${saves(total)}</p>`
   const found = b.sent
     ? open.join('')
     : leads.length

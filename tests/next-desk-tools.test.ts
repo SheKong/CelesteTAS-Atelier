@@ -329,6 +329,10 @@ test('what visitors sent in: the commands, their account and the backup', async 
     const get = async <T>(path: string) => (await ask<T>('Kai', path)).answer
     const before = await kept()
     const { batches: was } = await get<Updates>('updates.json')
+    // A sync that brings nothing but theirs is no news of ours.
+    eq(await sync([...ours('r-01'), both()[2]]), [[], []])
+    const first = (await get<Updates>('updates.json')).batches
+    eq(first.map((b) => [b.at, b.files.length]), was.map((b) => [b.at, b.add[0].id === two ? 1 : b.files.length])) // prettier-ignore
     eq(await sync(both(one)), [['2b-r-01-2'], []], 'theirs has an address already')
     const { entries, chapters } = await get<Index>('index.json')
     const mineToo = ['Player A with Model X']
@@ -347,18 +351,16 @@ test('what visitors sent in: the commands, their account and the backup', async 
         ['atelier', 2, 'Player C'],
       ],
     )
-    const [news, ...older] = (await get<Updates>('updates.json')).batches
-    eq(
-      [news.add.map((e) => [e.id, e.by, e.apart]), older],
-      [[[one, ['Player C'], undefined], ['2b-r-01-2', mineToo, undefined], [two, ['Player C'], undefined]], was], // prettier-ignore
-    )
-    eq(
-      news.files.map((f) => [f.chapter, f.was.frames - f.now.frames]),
-      [
-        ['2B', 2],
-        ['5C', 2],
-      ],
-    )
+    // Each frame is told once, under the name of whoever sent it in, and theirs counts first.
+    const { batches: news } = await get<Updates>('updates.json')
+    const about = (id: string) => news.find((b) => b.add.some((e) => e.id === id))!
+    const saved = (id: string) => about(id).files.map((f) => [f.chapter, f.was.frames - f.now.frames])
+    eq(news[0].add.map((e) => [e.id, e.by, e.apart]), [['2b-r-01-2', mineToo, undefined]]) // prettier-ignore
+    eq([saved('2b-r-01-2'), saved(one), saved(two)], [[['2B', 1]], [['2B', 1]], [['5C', 2]]])
+    eq(about(one).files[0].now, about('2b-r-01-2').files[0].was)
+    eq([about(one).by, about(two).by], ['Lin', 'Lin'])
+    const alone = (list: Updates['batches']) => list.map((b) => (b.sent ? { ...b, files: [] } : b))
+    eq(alone(news.slice(1)), was)
     // With the same keys our file stands for it, and that one has a route. In 2B there is more in the room.
     const names = async (id: string) => (await get<Page>(id + '.json')).compare[0].versions.map((v) => v.name)
     eq(await names(two), ['官方版（现在的）', '收录版'])
@@ -366,7 +368,7 @@ test('what visitors sent in: the commands, their account and the backup', async 
     eq((await get<Page>('2b-r-01-2.json')).compare[0].others, [one])
 
     eq(await sync(both(one)), [[], []])
-    eq((await get<Updates>('updates.json')).batches, [news, ...was], 'told once')
+    eq((await get<Updates>('updates.json')).batches, news, 'told once')
 
     // Ours can also be on the very line that theirs is on. Then our file has the room in a third form.
     const start = split(official)[split(official).indexOf('#lvl_r-01') + 1].trim()

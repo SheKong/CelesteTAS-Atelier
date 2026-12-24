@@ -21,7 +21,17 @@ import {
   type Official,
 } from './next-official.js'
 import { visitor, type Brief, type Chapter, type Detail, type Log } from './next-data.js'
-import { GITHUB, chapterView, head, page, standing, type Times, type Today, type Track } from './next-view.js'
+import {
+  GITHUB,
+  chapterView,
+  credited,
+  head,
+  page,
+  standing,
+  type Times,
+  type Today,
+  type Track,
+} from './next-view.js'
 import type { DB } from './store.js'
 
 const DAY = 86400e3
@@ -270,8 +280,9 @@ export function nextRoutes(app: Hono, db: DB, origin: string, github: Fetch = fe
     keep(c, s)
     return c.json({
       rev: s.rev,
-      batches: [...told.map(({ time, log }) => ({ at: moment(time.toISOString()), ...log })), ...sent].sort(
-        (a, b) => b.at.localeCompare(a.at),
+      batches: credited(
+        told.map(({ time, log }) => ({ at: moment(time.toISOString()), ...log })),
+        sent,
       ),
     } satisfies Updates)
   })

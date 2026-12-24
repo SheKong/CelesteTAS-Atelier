@@ -186,7 +186,8 @@ export type Batch = {
   /** Played with other keys. `was`: the frames it saved before. */
   change: (Spot & { was: number })[]
   gone: Spot[]
-  /** Our chapter files with another time. `was` is the fastest there was before: ours or the official one. */
+  /** Our chapter files with another time. `was` is the fastest there was before: ours or the official one. For
+   *  one that a visitor sent in: what it did to our file, once it is in there. */
   files: { chapter: string; was: Timing; now: Timing }[]
 }
 export type Updates = { rev: number; batches: Batch[] }
