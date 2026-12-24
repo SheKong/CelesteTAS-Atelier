@@ -231,10 +231,10 @@ test('the new site: sync, pages and the official repository', async (t) => {
     const none = { entries: [], tracks: new Map<string, string>() }
     const { entries } = await build(dir, { ...EXTRA, texts }, chapters, none, again.textAt)
     eq(
-      entries.map((e) => [e.id, e.rooms, e.how, e.download!.name]),
+      entries.map((e) => [e.id, e.rooms, e.part, e.how, e.download!.name]),
       [
-        ['9-c-00-0', ['c-00 (0)'], '第一次进来', '9_c-00_0_1f.tas'],
-        ['9-c-00-1', ['c-00 (1)'], '第二次进来', '9_c-00-1_1f.tas'],
+        ['9-c-00-0', ['c-00 (0)'], '末尾', '第一次进来', '9_c-00_0_1f.tas'],
+        ['9-c-00-1', ['c-00 (1)'], undefined, '第二次进来', '9_c-00-1_1f.tas'],
       ],
     )
   })

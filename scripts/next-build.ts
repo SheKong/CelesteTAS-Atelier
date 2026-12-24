@@ -101,8 +101,8 @@ const unsplit = (lines: string[]) => lines.join('\n')
 const ROOM = /[\w-]+(?: \([\d.]+\))?/g
 const names = (label: string, known: Set<string>) =>
   [...new Set(label.match(ROOM)?.filter((w) => known.has(w)))].sort()
-/** `r-01 前一处` is the first of two changes in r-01. */
-const partOf = (label: string) => /\s(\S*处)$/.exec(label)?.[1]
+/** `r-01 前一处` is the first of two changes in r-01, `r-01 开头` is one at its beginning. */
+const partOf = (label: string) => /\s(\S*处|开头|末尾)$/.exec(label)?.[1]
 const gzip = (o: unknown) => gzipSync(JSON.stringify(o), { level: 9 })
 
 type Spot = Pick<Entry, 'rooms' | 'part' | 'frames' | 'after'>
