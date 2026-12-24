@@ -337,7 +337,9 @@ function batch(b: Batch) {
       of(same).length ? `<li>化简按键, 帧数不变: ${of(same).map(at).join(' ')}</li>` : '',
     ].join('')
     const [f] = of(b.files)
-    if (!f) return places && line(b.sent ? 'lead' : 'out', name(c), places)
+    // One a visitor sent in has the colour it has in its chapter by now.
+    const theirs = of(done).some((e) => e.status === 'verified') ? 'fast' : 'lead'
+    if (!f) return places && line(b.sent ? theirs : 'out', name(c), places)
     const times = [f.was, f.now].map((t) => `${t.time}(${t.frames})`).join(' -> ')
     return line('fast', `${saves(f.was.frames - f.now.frames)} ${name(c)} ${times}`, places)
   })
